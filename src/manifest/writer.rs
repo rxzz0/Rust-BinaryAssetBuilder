@@ -4,6 +4,14 @@ use std::collections::HashMap;
 impl Manifest<'_> {
     /// Encodes the manifest, preserving asset and referenced stream order.
     pub fn encode(&self) -> Result<Vec<u8>, ManifestError> {
+        self.encode_names(true)
+    }
+
+    pub(crate) fn encode_resolver_assets(&self) -> Result<Vec<u8>, ManifestError> {
+        self.encode_names(false)
+    }
+
+    fn encode_names(&self, deduplicate: bool) -> Result<Vec<u8>, ManifestError> {
         entry_size(self.version)?;
         let mut output = vec![0; HEADER_SIZE];
         let mut references = Vec::new();
@@ -20,8 +28,9 @@ impl Manifest<'_> {
                 }
             }
 
-            let name_offset = asset_names.add(asset.name, "asset name")?;
-            let source_offset = source_names.add(asset.source_file_name, "source file name")?;
+            let name_offset = asset_names.add(asset.name, "asset name", deduplicate)?;
+            let source_offset =
+                source_names.add(asset.source_file_name, "source file name", deduplicate)?;
             for value in [
                 asset.id.type_id,
                 asset.id.instance_id,
@@ -92,6 +101,76 @@ impl Manifest<'_> {
         Ok(output)
     }
 
+    /// Reorders the entries like StreamSorter while keeping the original table offsets.
+    pub(crate) fn reorder_pc_entries(base: &[u8], order: &[usize]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(base.len());
+        out.extend_from_slice(&base[..HEADER_SIZE]);
+        for &index in order {
+            let start = HEADER_SIZE + index * 48;
+            out.extend_from_slice(&base[start..start + 48]);
+        }
+        out.extend_from_slice(&base[HEADER_SIZE + order.len() * 48..]);
+        out
+    }
+
+    /// Prepends Resolver entries and tables, adjusting the offsets of the original entries.
+    pub(crate) fn prepend_pc_entries(base: &[u8], prefix: &[u8]) -> Result<Vec<u8>, ManifestError> {
+        let header = |bytes: &[u8], offset: usize| {
+            u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+        };
+        let table_ranges = |bytes: &[u8]| {
+            let mut cursor = HEADER_SIZE;
+            [
+                header(bytes, 12) as usize * 48,
+                header(bytes, 32) as usize,
+                header(bytes, 36) as usize,
+                header(bytes, 40) as usize,
+                header(bytes, 44) as usize,
+            ]
+            .map(|size| {
+                let start = cursor;
+                cursor += size;
+                start..cursor
+            })
+        };
+        let [pe, pr, pm, pn, ps] = table_ranges(prefix);
+        let [be, br, bm, bn, bs] = table_ranges(base);
+        debug_assert!(pm.is_empty());
+        let offsets = [pr.len(), pn.len(), ps.len()];
+        let mut out = base[..HEADER_SIZE].to_vec();
+        for offset in [12, 16, 32, 40, 44] {
+            let total = header(base, offset)
+                .checked_add(header(prefix, offset))
+                .ok_or(ManifestError::Invalid("merged stream header size"))?;
+            out[offset..offset + 4].copy_from_slice(&total.to_le_bytes());
+        }
+        for offset in [20, 24, 28] {
+            let max = header(base, offset).max(header(prefix, offset));
+            out[offset..offset + 4].copy_from_slice(&max.to_le_bytes());
+        }
+        out.extend_from_slice(&prefix[pe]);
+        for entry in base[be].as_chunks::<48>().0 {
+            let start = out.len();
+            out.extend_from_slice(entry);
+            for (offset, add) in [16, 24, 28].into_iter().zip(offsets) {
+                let value = entry_field(header(entry, offset) as usize + add, "merged offset")?;
+                out[start + offset..start + offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        for (bytes, range) in [
+            (prefix, pr),
+            (base, br),
+            (base, bm),
+            (prefix, pn),
+            (base, bn),
+            (prefix, ps),
+            (base, bs),
+        ] {
+            out.extend_from_slice(&bytes[range]);
+        }
+        Ok(out)
+    }
+
     /// Builds an empty patch while preserving the base's name and reference tables.
     pub(crate) fn inherited_patch(base: &[u8], name: &[u8]) -> Result<Vec<u8>, ManifestError> {
         let manifest = Manifest::parse(base)?;
@@ -125,7 +204,17 @@ struct NameBuffer<'a> {
 }
 
 impl<'a> NameBuffer<'a> {
-    fn add(&mut self, name: &'a [u8], field: &'static str) -> Result<u32, ManifestError> {
+    fn add(
+        &mut self,
+        name: &'a [u8],
+        field: &'static str,
+        deduplicate: bool,
+    ) -> Result<u32, ManifestError> {
+        if !deduplicate {
+            let offset = entry_field(self.bytes.len(), field)?;
+            push_name(&mut self.bytes, name, field)?;
+            return Ok(offset);
+        }
         if let Some(&offset) = self.offsets.get(name) {
             return Ok(offset);
         }

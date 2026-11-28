@@ -148,3 +148,117 @@ fn fixes_override_hashes_and_reorders_chunks_before_publishing_lods() {
     check_linked_files(&input, &manifest).unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn sdk_fix_copies_stock_dependencies_and_preserves_resolver_duplicates() {
+    use binary_asset_builder::big::pack_big;
+    use binary_asset_builder::fix_assets::fix_assets_sdk;
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("bab-wb-{nonce}"));
+    let stock_dir = root.join("stock");
+    fs::create_dir_all(&stock_dir).unwrap();
+    fn id(instance_id: u32) -> AssetId {
+        AssetId {
+            type_id: 1,
+            instance_id,
+        }
+    }
+    let leaf_refs = [id(1)];
+    let consumer_refs = [id(2)];
+    let sizes = ChunkSizes {
+        instance: 4,
+        relocations: 0,
+        imports: 0,
+    };
+    let asset = |key, name, h, refs| AssetEntry {
+        id: id(key),
+        type_hash: 100,
+        instance_hash: h,
+        chunk_sizes: sizes,
+        name,
+        source_file_name: b"art:same.w3x",
+        references: AssetReferences::from_ids(refs),
+        tokenized: Some(0),
+    };
+    let manifest = |assets: Vec<AssetEntry<'_>>, checksum| {
+        Manifest {
+            version: 6,
+            byte_order: ByteOrder::Little,
+            is_linked: true,
+            stream_checksum: checksum,
+            all_types_hash: 0x54ee_e764,
+            total_instance_data_size: assets.len() as u32 * 4,
+            max_chunk_sizes: sizes,
+            assets,
+            referenced_manifests: Vec::new(),
+        }
+        .encode()
+        .unwrap()
+    };
+    let write = |path: &Path, raw, checksum: u32, payload: [u8; 8]| {
+        fs::write(path, raw).unwrap();
+        fs::write(
+            path.with_extension("bin"),
+            [&checksum.to_le_bytes()[..], &payload].concat(),
+        )
+        .unwrap();
+        for ext in ["relo", "imp"] {
+            fs::write(path.with_extension(ext), checksum.to_le_bytes()).unwrap();
+        }
+    };
+    write(
+        &stock_dir.join("worldbuilder.manifest"),
+        manifest(
+            vec![
+                asset(1, b"Type:Leaf", 1, &[]),
+                asset(2, b"Type:Branch", 2, &leaf_refs),
+            ],
+            123,
+        ),
+        123,
+        *b"leaffork",
+    );
+    pack_big(&stock_dir, &root.join("WBData.big")).unwrap();
+    fs::copy(
+        stock_dir.join("worldbuilder.manifest"),
+        root.join("worldbuilder.manifest"),
+    )
+    .unwrap();
+    let input = root.join("mod.manifest");
+    write(
+        &input,
+        manifest(
+            vec![
+                asset(3, b"Type:Consumer", 3, &consumer_refs),
+                asset(1, b"Type:Leaf", 9, &[]),
+            ],
+            456,
+        ),
+        456,
+        *b"useredit",
+    );
+    let result = fix_assets_sdk(&input, &root, &root, false).unwrap();
+    assert_eq!(result.worldbuilder_assets, 2);
+    assert_eq!(result.hashes_fixed, 1);
+    let bytes = fs::read(&input).unwrap();
+    let fixed = Manifest::parse(&bytes).unwrap();
+    assert_eq!(
+        fixed
+            .assets
+            .iter()
+            .map(|asset| asset.id)
+            .collect::<Vec<_>>(),
+        [id(1), id(1), id(2), id(3)]
+    );
+    assert_eq!(fixed.assets[1].instance_hash, 1);
+    assert_eq!(
+        &fs::read(input.with_extension("bin")).unwrap()[4..],
+        b"leafleafforkuser"
+    );
+    check_linked_files(&input, &fixed).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

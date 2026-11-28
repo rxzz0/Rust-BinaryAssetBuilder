@@ -767,9 +767,9 @@ namespace EALABuild
 				    BuildHelper.DisplayLine("Step 8: Fixing linked assets with Rust");
 				    RunExecutableArguments argsRustFix = new RunExecutableArguments(Cmd);
 				    argsRustFix.Arguments = String.Format(
-				        "/C (@echo off) & (\"{0}\" fix-assets \"{1}\" --references \"{2}\" --allow-missing-references 2>&1)"
+				        "/C (@echo off) & (\"{0}\" fix-assets \"{1}\" --references \"{2}\" --game-data \"{3}\" --allow-missing-references 2>&1)"
 				        + " || (echo Critical: Fix Assets failed. & exit /b 1)",
-				        Path.Combine(SDKDirectory, @"tools\binary-asset-builder.exe"), Path.Combine(BuiltModDataPath, "mod.manifest"), BuiltModsPath);
+				        Path.Combine(SDKDirectory, @"tools\binary-asset-builder.exe"), Path.Combine(BuiltModDataPath, "mod.manifest"), BuiltModsPath, Path.Combine(RA3DataDir, "."));
 				    RunRustBuildStep(argsRustFix);
 				    break;
 				case 9:

@@ -11,25 +11,43 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path};
 
+mod stream_order;
+mod worldbuilder;
+
 type Output = (OsString, Vec<u8>);
 
 #[derive(Default)]
 pub struct FixResult {
     pub assets: usize,
     pub hashes_fixed: usize,
+    pub worldbuilder_assets: usize,
 }
 
 /// Reconciles WorldBuilder overrides, orders local dependencies, and writes LoD patches.
 pub fn fix_assets(input: &Path, references: &Path) -> io::Result<FixResult> {
-    fix_assets_impl(input, references, false)
+    fix_assets_impl(input, references, false, None)
 }
 
 /// Fixes an SDK build while preserving unresolved references as EA does at its default error level.
 pub fn fix_assets_allow_missing(input: &Path, references: &Path) -> io::Result<FixResult> {
-    fix_assets_impl(input, references, true)
+    fix_assets_impl(input, references, true, None)
 }
 
-fn fix_assets_impl(input: &Path, references: &Path, allow_missing: bool) -> io::Result<FixResult> {
+pub fn fix_assets_sdk(
+    input: &Path,
+    references: &Path,
+    game_data: &Path,
+    allow_missing: bool,
+) -> io::Result<FixResult> {
+    fix_assets_impl(input, references, allow_missing, Some(game_data))
+}
+
+fn fix_assets_impl(
+    input: &Path,
+    references: &Path,
+    allow_missing: bool,
+    game_data: Option<&Path>,
+) -> io::Result<FixResult> {
     let name = input
         .file_name()
         .and_then(|name| name.to_str())
@@ -72,6 +90,41 @@ fn fix_assets_impl(input: &Path, references: &Path, allow_missing: bool) -> io::
             }
             check_linked_files(input, &manifest)?;
             let external = external_ids(&manifest, directory, directory, references)?;
+            if let Some(game_data) = game_data {
+                let mut base = bytes.clone();
+                let hashes = match worldbuilder_hashes(references) {
+                    Ok(hashes) => hashes,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => HashMap::new(),
+                    Err(error) => return Err(error),
+                };
+                for (index, asset) in manifest.assets.iter().enumerate() {
+                    if let Some(&hash) = hashes.get(&asset.id)
+                        && hash != asset.instance_hash
+                    {
+                        let offset = 48 + index * 48 + 12;
+                        base[offset..offset + 4].copy_from_slice(&hash.to_le_bytes());
+                        stats.hashes_fixed += 1;
+                    }
+                }
+                let (base, mut outputs) = worldbuilder::resolve(
+                    input,
+                    game_data,
+                    base,
+                    &manifest,
+                    &external,
+                    allow_missing,
+                    &mut stats,
+                )?;
+                outputs.extend(
+                    lod_outputs(&base, name, stem, manifest.stream_checksum)?
+                        .into_iter()
+                        .map(|(name, bytes)| (name, Contents::Bytes(bytes))),
+                );
+                if base != bytes {
+                    outputs.push((name.into(), Contents::Bytes(base)));
+                }
+                return Ok(outputs);
+            }
             let order = dependency_order(&manifest, &external, allow_missing)?;
             if !manifest.assets.is_empty() {
                 let hashes = worldbuilder_hashes(references)?;

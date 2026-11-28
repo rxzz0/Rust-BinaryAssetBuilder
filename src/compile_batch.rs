@@ -7,7 +7,8 @@ use crate::compile::{
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -17,6 +18,10 @@ pub(crate) enum Contents {
     Bytes(Vec<u8>),
     CustomData(Vec<(String, CustomData)>),
     Copy(PathBuf),
+    LinkedRanges {
+        sources: [PathBuf; 2],
+        ranges: Vec<(usize, Range<u64>)>,
+    },
     Remove,
 }
 
@@ -268,6 +273,24 @@ pub(crate) fn publish_prepared(
                 Contents::Copy(source) => {
                     fs::create_dir_all(destination.parent().unwrap())?;
                     fs::copy(source, destination)?;
+                }
+                Contents::LinkedRanges { sources, ranges } => {
+                    let mut inputs = [fs::File::open(&sources[0])?, fs::File::open(&sources[1])?];
+                    let mut output = fs::File::create(destination)?;
+                    for (index, range) in ranges {
+                        let input = &mut inputs[*index];
+                        input.seek(SeekFrom::Start(range.start))?;
+                        let size = range.end - range.start;
+                        if io::copy(&mut input.take(size), &mut output)? != size {
+                            return Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                format!(
+                                    "{} changed while copying linked chunks",
+                                    sources[*index].display()
+                                ),
+                            ));
+                        }
+                    }
                 }
                 Contents::Remove => {}
                 Contents::CustomData(files) => {

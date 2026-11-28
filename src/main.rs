@@ -6,7 +6,7 @@ use binary_asset_builder::compile::{
     compile_sdk_map_overrides, compile_sdk_static, compile_sdk_static_with_string_hashes,
     compile_static, merge_assets, sdk_coverage, verify_ea_batch, write_compiled_stream,
 };
-use binary_asset_builder::fix_assets::{fix_assets, fix_assets_allow_missing};
+use binary_asset_builder::fix_assets::{fix_assets, fix_assets_allow_missing, fix_assets_sdk};
 use binary_asset_builder::linked_stream::{
     check_linked_files, compare_linked_streams, link_assets,
 };
@@ -29,7 +29,7 @@ Usage
   binary-asset-builder compile-static-sdk <file.xml> --sdk-root <directory> --output <builtmods-directory> [--game-data <directory>] [--string-hashes]
   binary-asset-builder compile-global-sdk <additionalmaps-directory> --sdk-root <directory> --output <builtmods-directory> [--game-data <directory>]
   binary-asset-builder merge-assets <file.manifest> --assets <directory>
-  binary-asset-builder fix-assets <mod.manifest> --references <builtmods-directory> [--allow-missing-references]
+  binary-asset-builder fix-assets <mod.manifest> --references <builtmods-directory> [--game-data <directory>] [--allow-missing-references]
   binary-asset-builder pack-big <directory> --output <file.big> [--reuse <previous.big>]
   binary-asset-builder pack-misc-big <mod-directory> --output <file.big> [--reuse <previous.big>]
   binary-asset-builder relink <file.manifest> --assets <directory> --output <new-directory>
@@ -89,22 +89,30 @@ fn main() -> ExitCode {
             }))
         }
         [command, input, flag, references, options @ ..]
-            if command == "fix-assets"
-                && flag == "--references"
-                && (options.is_empty()
-                    || matches!(options, [option] if option == "--allow-missing-references")) =>
+            if command == "fix-assets" && flag == "--references" =>
         {
             let input = Path::new(input);
-            let fix = if options.is_empty() {
-                fix_assets
-            } else {
-                fix_assets_allow_missing
+            let references = Path::new(references);
+            let (options, allow_missing) = match options.split_last() {
+                Some((last, rest)) if last == "--allow-missing-references" => (rest, true),
+                _ => (options, false),
             };
-            match fix(input, Path::new(references)) {
+            let result = match options {
+                [] if allow_missing => fix_assets_allow_missing(input, references),
+                [] => fix_assets(input, references),
+                [flag, game_data] if flag == "--game-data" => {
+                    fix_assets_sdk(input, references, Path::new(game_data), allow_missing)
+                }
+                _ => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            match result {
                 Ok(result) => {
                     println!(
-                        "Verified {} assets, reconciled {} hashes, and built 2 LoD streams",
-                        result.assets, result.hashes_fixed
+                        "Verified {} assets, copied {} WorldBuilder dependencies, reconciled {} hashes, and built 2 LoD streams",
+                        result.assets, result.worldbuilder_assets, result.hashes_fixed
                     );
                     ExitCode::SUCCESS
                 }

@@ -2,6 +2,7 @@
 
 ## Open work
 
+- **GenEvo stream parity.** Rebuild from the same GenEvo checkout with Steps 6–8 enabled in both compiler modes and compare the fresh manifests. From the supplied manifests, the new linker accounts for 455 of the 463 missing stock WorldBuilder IDs and the four duplicate texture records. The remaining eight WorldBuilder IDs form the explicitly compiled `YU_HotelDebris` dependency chain. Five stock crate declarations and payload differences such as `sgr_clouds` still need source-level parity checks. The tester can keep assets local and share the manifests or diff.
 - **Stock Global Data parity.** The full stock probe builds past `AIMicroManagerLibrary.xml` and emits the same 11,268 asset IDs as the existing EA stream. Per-asset payloads, relocations and imports match. The comparison reports instance hash differences on 243 PathMusicEvent and 176 AIPersonalityDefinition assets, as well as stream checksum and ordering differences. Rebuild the EA baseline with aligned stock reference inputs before tracing residual differences.
 - **Native DXT5 terrain atlas parity.** The narrow fixture matches all 21,824 blocks and all four linked files. The three broader fixtures match 81,294 of 87,296 blocks, leaving 6,002. Continue on EA's RGB565 candidate ordering and fractional alpha partition selection. Keep the encoder native-only.
 - **Full tester builds.** Rerun GenEvo and Reborn with the verified executable after the applicable fixes. The reported XML and junction failures have targeted EA comparisons. Full-stream parity, including inherited and filtered assets in the complete mods, still needs verification.
@@ -10,6 +11,8 @@
 - **One-frame audio reference.** EA varies some sidecar bytes across fresh processes for identical one-frame inputs. Rust matches the observed stable bytes and produces repeatable output. A fixed EA reference is unavailable for the varying bytes.
 
 ## Checkpoints
+
+- Checkpoint 549 — Resolve static render references through the stock WorldBuilder catalog. Step 8 copies stock dependency chunks, reconciles override hashes, and orders the stream and LoD patches like the original SDK utilities. The installed release matched all 140 files across ten EA comparisons, including two probes based on the GenEvo manifest with 25,681 final records and placeholder local payloads. Formatting, strict Clippy and all 456 Windows x64 tests passed. Updated the SDK build script and verified both installed executable copies. Next task is a fresh GenEvo manifest comparison and source-level checks for the residual assets.
 
 - Checkpoint 548 — Step 7 merges precompiled RA3 AudioFile archives and publishes matching sibling CDATA unchanged. Matched the SDK AssetMerger byte for byte across ten cases using the GenEvo USA_12 attachment, including sidecar replacement, nested folders, and missing or unrelated CDATA. Verified the installed release and confirmed the original sidecar bytes in the packed BIG. Formatting, strict Clippy and all 455 Windows x64 tests passed. Updated the SDK and project-root executables. The full GenEvo build and in-game playback await the tester. Five-hour usage was 100%. Next project task is the stock Global Data audit.
 

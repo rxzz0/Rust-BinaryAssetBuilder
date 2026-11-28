@@ -3,6 +3,7 @@
 use crate::manifest::{ByteOrder, Manifest};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -132,9 +133,21 @@ fn publish(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn read_member(path: &Path, name: &str) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let file_size = file.metadata()?.len();
-    let mut file = BufReader::new(file);
+    let mut file = BufReader::new(File::open(path)?);
+    let range = member_range(&mut file, name)?;
+    let size = range.end - range.start;
+    if size > 0xff_ffff {
+        return Err(invalid("invalid BIG manifest member size"));
+    }
+    file.seek(SeekFrom::Start(range.start))?;
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn member_range(file: &mut BufReader<File>, name: &str) -> io::Result<Range<u64>> {
+    let file_size = file.get_ref().metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
     let mut header = [0; 16];
     file.read_exact(&mut header)?;
     if !matches!(&header[..4], b"BIG4" | b"BIGF") {
@@ -165,13 +178,10 @@ fn read_member(path: &Path, name: &str) -> io::Result<Vec<u8>> {
         }
         let offset = u64::from(u32::from_be_bytes(entry[..4].try_into().unwrap()));
         let size = u64::from(u32::from_be_bytes(entry[4..].try_into().unwrap()));
-        if offset < index_end || offset + size > file_size || size > 0xff_ffff {
-            return Err(invalid("invalid BIG manifest member size or offset"));
+        if offset < index_end || offset + size > file_size {
+            return Err(invalid("invalid BIG member size or offset"));
         }
-        file.seek(SeekFrom::Start(offset))?;
-        let mut bytes = vec![0; size as usize];
-        file.read_exact(&mut bytes)?;
-        return Ok(bytes);
+        return Ok(offset..offset + size);
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,

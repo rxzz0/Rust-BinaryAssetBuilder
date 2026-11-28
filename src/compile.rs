@@ -208,9 +208,19 @@ fn compile_with_source_references(
             sdk_directory,
         )
     };
-    let worldbuilder = is_map
-        .then(|| crate::fix_assets::read_worldbuilder_manifest(reference_directory.unwrap()))
-        .transpose()?;
+    let worldbuilder = match (reference_mode, reference_directory) {
+        (ReferenceMode::Map, Some(directory)) => {
+            Some(crate::fix_assets::read_worldbuilder_manifest(directory)?)
+        }
+        (ReferenceMode::SdkStatic, Some(directory)) => {
+            match crate::fix_assets::read_worldbuilder_manifest(directory) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            }
+        }
+        _ => None,
+    };
     let worldbuilder = worldbuilder
         .as_deref()
         .map(Manifest::parse)
@@ -1716,7 +1726,7 @@ impl Compiler<'_> {
         }
         let mut stock_size = 0u32;
         let mut assets = Vec::new();
-        if !worldbuilder_assets.is_empty() {
+        if self.reference_mode == ReferenceMode::Map && !worldbuilder_assets.is_empty() {
             let required = sdk_maps::worldbuilder_dependencies(
                 &worldbuilder_by_id,
                 &self.ids,
@@ -1783,6 +1793,7 @@ impl Compiler<'_> {
                 type_hash: asset.type_hash,
                 instance_hash: worldbuilder_by_id
                     .get(&asset.id)
+                    .filter(|_| self.reference_mode == ReferenceMode::Map)
                     .map_or(asset.instance_hash, |stock| stock.instance_hash),
                 chunk_sizes,
                 name: asset.name.as_bytes(),
