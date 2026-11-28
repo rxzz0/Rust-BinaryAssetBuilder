@@ -2705,10 +2705,16 @@ fn utf8_xml_hashes_match_ea() {
         "Y".repeat(570)
     ));
     fs::write(&xml, content).unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
-        .env("BAB_EA_XML_ENCODING", "utf-8")
+    let built_exe = Path::new(env!("CARGO_BIN_EXE_binary-asset-builder"));
+    let launcher = root.join("launcher");
+    fs::create_dir(&launcher).unwrap();
+    let exe = launcher.join(built_exe.file_name().unwrap());
+    fs::copy(built_exe, &exe).unwrap();
+    fs::write(launcher.join("binary-asset-builder.encoding"), "utf-8\r\n").unwrap();
+    let result = std::process::Command::new(exe)
+        .env_remove("BAB_EA_XML_ENCODING")
         .arg("compile-static")
-        .arg(xml)
+        .arg(&xml)
         .arg("--data-root")
         .arg(&root)
         .arg("--references")
@@ -2734,7 +2740,9 @@ fn utf8_xml_hashes_match_ea() {
             .unwrap();
         assert_eq!(entry.instance_hash, expected, "{asset_name}");
     }
-    fs::remove_dir_all(root).unwrap();
+    fs::remove_file(xml).unwrap();
+    fs::remove_dir_all(output).unwrap();
+    // Leave the executed copy in Cargo's scratch space for Cargo to clean.
 }
 
 #[test]

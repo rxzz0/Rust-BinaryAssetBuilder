@@ -1983,24 +1983,55 @@ fn hash_source_file_with(
 }
 
 fn hash_xml(node: Node<'_, '_>, processing_hash: u32, path: &Path) -> io::Result<u32> {
-    static ENCODING: OnceLock<Option<XmlHashEncoding>> = OnceLock::new();
+    static ENCODING: OnceLock<Result<XmlHashEncoding, String>> = OnceLock::new();
     let encoding = ENCODING
-        .get_or_init(|| match std::env::var("BAB_EA_XML_ENCODING") {
-            Err(std::env::VarError::NotPresent) => Some(XmlHashEncoding::Windows1252),
-            Ok(value) if value.eq_ignore_ascii_case("windows-1252") => {
-                Some(XmlHashEncoding::Windows1252)
-            }
-            Ok(value) if value.eq_ignore_ascii_case("utf-8") => Some(XmlHashEncoding::Utf8),
-            _ => None,
-        })
-        .ok_or_else(|| invalid(path, "BAB_EA_XML_ENCODING must be windows-1252 or utf-8"))?;
-    hash_xml_with_encoding(node, processing_hash, path, encoding)
+        .get_or_init(XmlHashEncoding::load)
+        .as_ref()
+        .map_err(|error| invalid(path, error))?;
+    hash_xml_with_encoding(node, processing_hash, path, *encoding)
 }
 
 #[derive(Clone, Copy)]
 enum XmlHashEncoding {
     Windows1252,
     Utf8,
+}
+
+impl XmlHashEncoding {
+    fn load() -> Result<Self, String> {
+        const ENV: &str = "BAB_EA_XML_ENCODING";
+        match std::env::var(ENV) {
+            Ok(value) => {
+                return Self::parse(&value)
+                    .ok_or_else(|| format!("{ENV} must be windows-1252 or utf-8"));
+            }
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(format!("{ENV} must be windows-1252 or utf-8"));
+            }
+            Err(std::env::VarError::NotPresent) => {}
+        }
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let settings = exe.with_file_name("binary-asset-builder.encoding");
+        match fs::read_to_string(&settings) {
+            Ok(value) => {
+                Self::parse(value.trim_start_matches('\u{feff}').trim()).ok_or_else(|| {
+                    format!("{} must contain windows-1252 or utf-8", settings.display())
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Windows1252),
+            Err(error) => Err(format!("{} ({error})", settings.display())),
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("windows-1252") {
+            Some(Self::Windows1252)
+        } else if value.eq_ignore_ascii_case("utf-8") {
+            Some(Self::Utf8)
+        } else {
+            None
+        }
+    }
 }
 
 fn hash_xml_with_encoding(
