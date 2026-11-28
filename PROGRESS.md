@@ -13,6 +13,8 @@
 
 ## Checkpoints
 
+- Checkpoint 553 — Verified all 30 GenEvo warning targets against the installed game’s WorldBuilder manifest. An isolated EA compile warned for all 30 stock targets and one deliberately missing control. The installed Rust compiler with game data and stock references warned only for the missing control through Steps 6 and 8. Step 8 copied 146 stock dependencies. The tester’s log matches EA’s timestamped diagnostic format. Confirm the originating step header if the warnings recur. No compiler change.
+
 - Checkpoint 552 — Compared the Reborn manifests by typed asset ID. EA has 5,967 entries and Rust has 5,871, with 98 EA-only entries and two Rust-only command-set IDs. A total of 185 shared AudioFile entries are each eight payload bytes and four relocation bytes smaller in Rust. The local stock catalog contains 54 EA-only WorldBuilder GameObjects, 993 WorldBuilder entries shared by both builds, and all 34 EA-only locomotors in the static stream. The attachment comparison identifies the affected records. Their selection and serialization causes await source inputs.
 
 - Checkpoint 551 — Fixed W3D animation mode estimates, quaternion reduction and adaptive-delta rounding. Added native DXT3 for mixed binary alpha and explicit DXT3 TGA input. The installed release matched all four linked stream files for the 74-channel GenEvo scaffold animation, `sgr_clouds` with all 174,765 DXT3 blocks, and a six-texture alpha control set. Formatting, strict Clippy and the full Windows x64 test suite passed. Installed and verified the SDK and project-root executables. Next task is the full GenEvo rebuild and manifest comparison.
