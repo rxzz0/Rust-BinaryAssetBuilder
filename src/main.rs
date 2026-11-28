@@ -39,7 +39,8 @@ Usage
   binary-asset-builder check-linked <file.manifest>
   binary-asset-builder compare-linked <ea.manifest> <rust.manifest>
 
-Set BAB_NO_WARNINGS=1 to hide warnings. Build errors remain visible.";
+Set BAB_NO_WARNINGS=1 to hide warnings. Build errors remain visible.
+Set BAB_EA_XML_ENCODING=utf-8 to match EA XML hashes from a UTF-8 build.";
 
 fn diagnostic(result: io::Result<()>) -> ExitCode {
     match result {

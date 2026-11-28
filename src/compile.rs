@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 
 use std::time::{Duration, Instant};
 
@@ -1983,12 +1983,58 @@ fn hash_source_file_with(
 }
 
 fn hash_xml(node: Node<'_, '_>, processing_hash: u32, path: &Path) -> io::Result<u32> {
-    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"Windows-1252\"?>");
+    static ENCODING: OnceLock<Option<XmlHashEncoding>> = OnceLock::new();
+    let encoding = ENCODING
+        .get_or_init(|| match std::env::var("BAB_EA_XML_ENCODING") {
+            Err(std::env::VarError::NotPresent) => Some(XmlHashEncoding::Windows1252),
+            Ok(value) if value.eq_ignore_ascii_case("windows-1252") => {
+                Some(XmlHashEncoding::Windows1252)
+            }
+            Ok(value) if value.eq_ignore_ascii_case("utf-8") => Some(XmlHashEncoding::Utf8),
+            _ => None,
+        })
+        .ok_or_else(|| invalid(path, "BAB_EA_XML_ENCODING must be windows-1252 or utf-8"))?;
+    hash_xml_with_encoding(node, processing_hash, path, encoding)
+}
+
+#[derive(Clone, Copy)]
+enum XmlHashEncoding {
+    Windows1252,
+    Utf8,
+}
+
+fn hash_xml_with_encoding(
+    node: Node<'_, '_>,
+    processing_hash: u32,
+    path: &Path,
+    encoding: XmlHashEncoding,
+) -> io::Result<u32> {
+    let declaration = match encoding {
+        XmlHashEncoding::Windows1252 => "<?xml version=\"1.0\" encoding=\"Windows-1252\"?>",
+        XmlHashEncoding::Utf8 => "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+    };
+    let mut xml = String::from(declaration);
     write_xml(node, true, &mut xml);
-    let xml = windows_1252(&xml)
-        .ok_or_else(|| invalid(path, "asset XML contains characters outside Windows-1252"))?;
     let seed = fast_hash_with_seed(processing_hash, b"11");
-    Ok(xml.chunks(512).fold(seed, fast_hash_with_seed))
+    match encoding {
+        XmlHashEncoding::Windows1252 => {
+            let bytes = windows_1252(&xml).ok_or_else(|| {
+                invalid(path, "asset XML contains characters outside Windows-1252")
+            })?;
+            Ok(bytes.chunks(512).fold(seed, fast_hash_with_seed))
+        }
+        XmlHashEncoding::Utf8 if xml.is_ascii() => {
+            Ok(xml.as_bytes().chunks(512).fold(seed, fast_hash_with_seed))
+        }
+        XmlHashEncoding::Utf8 => {
+            // EA buffers UTF-16 code units, then hashes that many bytes of the marshaled string.
+            let units: Vec<_> = xml.encode_utf16().collect();
+            Ok(units.chunks(512).fold(seed, |hash, chunk| {
+                let text = String::from_utf16_lossy(chunk);
+                fast_hash_with_seed(hash, &text.as_bytes()[..chunk.len()])
+            }))
+        }
+    }
 }
 
 fn windows_1252(text: &str) -> Option<Cow<'_, [u8]>> {

@@ -1,4 +1,5 @@
 <AssetDeclaration xmlns="uri:ea.com:eala:asset">
     <AudioFile id="PcmRamProbe" File="audio-file-probe.wav" PCCompression="NONE" IsStreamedOnPC="false" />
     <AudioFile id="PcmStreamProbe" File="audio-file-probe.wav" PCCompression="NONE" IsStreamedOnPC="true" />
+    <AudioFile id="PcmDefaultProbe" File="audio-file-probe.wav" />
 </AssetDeclaration>

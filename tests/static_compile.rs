@@ -342,7 +342,7 @@ fn audio_file_pcm_payload_and_cdata_match_ea() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio-pcm");
     let stream = compile_static(&root.join("audio-file-pcm.xml"), &root, &root).unwrap();
     let manifest = Manifest::parse(&stream.manifest).unwrap();
-    assert_eq!(manifest.assets.len(), 2);
+    assert_eq!(manifest.assets.len(), 3);
     let mut offset = 4;
     let mut relocation = 4;
     for entry in &manifest.assets {
@@ -352,7 +352,10 @@ fn audio_file_pcm_payload_and_cdata_match_ea() {
                 include_bytes!("fixtures/audio-pcm/ram.cdata"),
             )
         } else {
-            assert_eq!(entry.name, b"AudioFile:PcmStreamProbe");
+            assert!(matches!(
+                entry.name,
+                b"AudioFile:PcmDefaultProbe" | b"AudioFile:PcmStreamProbe"
+            ));
             (
                 include_bytes!("fixtures/audio-pcm/streamed.asset"),
                 include_bytes!("fixtures/audio-pcm/streamed.cdata"),
@@ -2677,6 +2680,59 @@ fn xml_hash_matches_ea_at_exact_block_boundaries() {
         let output = compile_static(&xml, &root, &root).unwrap();
         let manifest = Manifest::parse(&output.manifest).unwrap();
         assert_eq!(manifest.assets[0].instance_hash, expected, "{length} bytes");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn utf8_xml_hashes_match_ea() {
+    let root = scratch_root();
+    let xml = root.join("xml-encoding.xml");
+    let output = root.join("output");
+    let declarations = [
+        ("PlayerTech_Allied", 0x8972_88bf),
+        ("PlayerTech_Generic_Rank_1", 0xf6dd_afa6),
+        ("PlayerTech_Japan", 0x22fe_367b),
+        ("PlayerTech_Soviet", 0x14fa_2774),
+    ];
+    let mut content = String::from(r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">"#);
+    for (name, _) in declarations {
+        content.push_str(&format!(r#"<PlayerTech id="{name}"/>"#));
+    }
+    content.push_str(&format!(
+        r#"<PlayerTech id="Accent"><!--café {} İ 😀 {}--></PlayerTech></AssetDeclaration>"#,
+        "X".repeat(450),
+        "Y".repeat(570)
+    ));
+    fs::write(&xml, content).unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
+        .env("BAB_EA_XML_ENCODING", "utf-8")
+        .arg("compile-static")
+        .arg(xml)
+        .arg("--data-root")
+        .arg(&root)
+        .arg("--references")
+        .arg(&root)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = fs::read(output.join("xml-encoding.manifest")).unwrap();
+    let manifest = Manifest::parse(&bytes).unwrap();
+    assert_eq!(manifest.assets.len(), 5);
+    for (name, expected) in declarations.into_iter().chain([("Accent", 0xaf26_01f9)]) {
+        let asset_name = format!("PlayerTech:{name}");
+        let entry = manifest
+            .assets
+            .iter()
+            .find(|entry| entry.name == asset_name.as_bytes())
+            .unwrap();
+        assert_eq!(entry.instance_hash, expected, "{asset_name}");
     }
     fs::remove_dir_all(root).unwrap();
 }

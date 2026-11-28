@@ -122,17 +122,13 @@ impl Compiler<'_> {
             return Err(invalid(path, "unexpected AudioFile content"));
         }
         let file = self.resolve(path, required(node, "File", path)?)?;
-        let compression = node.attribute("PCCompression").unwrap_or_else(|| {
-            if file
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|name| name.eq_ignore_ascii_case("sounds"))
-            {
-                "XAS"
-            } else {
-                "NONE"
-            }
-        });
+        let is_sound = file
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case("sounds"));
+        let compression =
+            node.attribute("PCCompression")
+                .unwrap_or(if is_sound { "XAS" } else { "NONE" });
         let codec = match compression {
             "NONE" => 2,
             "XAS" => 4,
@@ -143,10 +139,11 @@ impl Compiler<'_> {
                 ));
             }
         };
-        let streamed = match node.attribute("IsStreamedOnPC").unwrap_or("false").trim() {
-            "true" | "1" => true,
-            "false" | "0" => false,
-            _ => return Err(invalid(path, "invalid IsStreamedOnPC")),
+        let streamed = match node.attribute("IsStreamedOnPC").map(str::trim) {
+            None => !is_sound,
+            Some("true" | "1") => true,
+            Some("false" | "0") => false,
+            Some(_) => return Err(invalid(path, "invalid IsStreamedOnPC")),
         };
         Ok(AudioFileInput {
             name: name.to_owned(),
