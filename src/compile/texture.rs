@@ -319,16 +319,21 @@ fn compile_tga(bytes: &[u8], mipmaps: bool, format: &str) -> Result<Vec<u8>, &'s
     if width > 16384 || height > 16384 {
         return Err("invalid TGA dimensions");
     }
+    let format = if format == "DXT1" && has_binary_transparency(&decoded[128..]) {
+        "DXT3"
+    } else {
+        format
+    };
     // These EA conversion paths round up to powers of two even when resize is disabled.
     if (!width.is_power_of_two() || !height.is_power_of_two())
-        && matches!(format, "A8R8G8B8" | "DXT1")
+        && matches!(format, "A8R8G8B8" | "DXT1" | "DXT3")
     {
         decoded = resize::uncompressed_dds(decoded, width, height)?;
         width = width.next_power_of_two();
         height = height.next_power_of_two();
     }
     let compressed = match format {
-        "DXT1" => true,
+        "DXT1" | "DXT3" => true,
         "A8R8G8B8" => false,
         _ => return Err("unsupported TGA OutputFormat"),
     };
@@ -353,15 +358,43 @@ fn compile_tga(bytes: &[u8], mipmaps: bool, format: &str) -> Result<Vec<u8>, &'s
     word(2, 0x81007 | if mipmaps { 0x2_0000 } else { 0 });
     word(7, if mipmaps { levels } else { 0 });
     word(27, if mipmaps { 0x401008 } else { 0x1000 });
-    word(5, (width.div_ceil(4) * height.div_ceil(4) * 8) as u32);
+    let explicit_alpha = format == "DXT3";
+    let block_size = if explicit_alpha { 16 } else { 8 };
+    word(
+        5,
+        (width.div_ceil(4) * height.div_ceil(4) * block_size) as u32,
+    );
     word(20, 4);
-    word(21, u32::from_le_bytes(*b"DXT1"));
+    word(
+        21,
+        u32::from_le_bytes(if explicit_alpha { *b"DXT3" } else { *b"DXT1" }),
+    );
     for index in 22..27 {
         word(index, 0);
     }
 
-    bc1::append_levels(&mut dds, pixels.as_chunks::<4>().0, width, height, levels)?;
+    bc1::append_levels(
+        &mut dds,
+        pixels.as_chunks::<4>().0,
+        width,
+        height,
+        levels,
+        explicit_alpha,
+    )?;
     Ok(dds)
+}
+
+fn has_binary_transparency(pixels: &[u8]) -> bool {
+    let mut transparent = false;
+    let mut opaque = false;
+    for &pixel in pixels.as_chunks::<4>().0 {
+        match pixel[3] {
+            0 => transparent = true,
+            255 => opaque = true,
+            _ => return false,
+        }
+    }
+    transparent && opaque
 }
 
 #[cfg(test)]

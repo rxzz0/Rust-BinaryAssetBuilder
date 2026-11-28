@@ -51,7 +51,7 @@ pub(super) fn compress(
             || (within_tolerance || kind == ORIENTATION)
                 && error >= 0.0
                 && (kind != ORIENTATION
-                    || angle_error(frames[0].values, frames[1].values) <= f64::from(error)))
+                    || angle_error(frames[0].values, frames[1].values) <= error))
     {
         frames.pop();
     }
@@ -86,7 +86,7 @@ fn interpolation_error(frames: &[Frame], kind: u32, vector_len: usize) -> f32 {
     let end = frames[2];
     let ratio = (middle.position - start.position) as f32 / (end.position - start.position) as f32;
     if kind == ORIENTATION {
-        angle_error(middle.values, slerp(start.values, end.values, ratio)) as f32
+        angle_error(middle.values, slerp(start.values, end.values, ratio))
     } else {
         // EA's timecoded reducer measures scalar interpolation against the last sample.
         start.values[..vector_len]
@@ -97,36 +97,42 @@ fn interpolation_error(frames: &[Frame], kind: u32, vector_len: usize) -> f32 {
     }
 }
 
-fn dot(first: [f32; 4], second: [f32; 4]) -> f32 {
-    first[0] * second[0] + first[1] * second[1] + first[2] * second[2] + first[3] * second[3]
-}
-
 fn slerp(first: [f32; 4], second: [f32; 4], ratio: f32) -> [f32; 4] {
-    let product = dot(first, second);
+    // The SDK rounds the dot product, angles, and weights separately to singles.
+    let first = first.map(f64::from);
+    let second = second.map(f64::from);
+    let [x, y, z, w] = std::array::from_fn(|index| first[index] * second[index]);
+    let product = (x + y + z + w) as f32;
     let sign = if product < 0.0 { -1.0 } else { 1.0 };
     let (inverse, opposite) = if product.abs() < 1.0 {
-        let angle = product.abs().acos();
-        let inverse_sine = 1.0 / angle.sin();
+        let angle = f64::from(product.abs()).acos() as f32;
+        let sine = f64::from(angle).sin() as f32;
+        let inverse_sine = 1.0 / sine;
+        let opposite_angle = f64::from(ratio) * f64::from(angle);
+        let inverse_angle = (f64::from(angle) - opposite_angle) as f32;
         (
-            ((1.0 - ratio) * angle).sin() * inverse_sine,
-            (ratio * angle).sin() * inverse_sine * sign,
+            f64::from(inverse_angle).sin() as f32 * inverse_sine,
+            f64::from(opposite_angle as f32).sin() as f32 * inverse_sine,
         )
     } else {
-        (1.0 - ratio, ratio * sign)
+        (1.0 - ratio, ratio)
     };
-    std::array::from_fn(|index| inverse * first[index] + opposite * second[index])
+    std::array::from_fn(|index| {
+        (f64::from(inverse) * first[index] + f64::from(opposite * sign) * second[index]) as f32
+    })
 }
 
-fn angle_error(first: [f32; 4], second: [f32; 4]) -> f64 {
-    // EA tests the scalar part of the product with the conjugate.
-    let cosine = dot(first, second).abs();
-    f64::from(cosine.min(1.0)).acos() * 2.0
+fn angle_error(first: [f32; 4], second: [f32; 4]) -> f32 {
+    // The scalar part of the product with the conjugate of the first quaternion.
+    let [x, y, z, w] =
+        std::array::from_fn(|index| f64::from(first[index]) * f64::from(second[index]));
+    let cosine = ((w - (-x - y - z)) as f32).abs().min(1.0);
+    f64::from(cosine).acos() as f32 * 2.0
 }
 
 impl Timecoded {
     pub(super) fn estimate_size(&self) -> usize {
-        let count = self.frames.len();
-        count.saturating_mul(count.saturating_mul(4).saturating_add(2))
+        self.frames.len() * (self.vector_len * 4 + 2)
     }
 
     pub(super) fn encode(

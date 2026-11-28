@@ -32,7 +32,8 @@ fn quantize(values: &[f32; BLOCK_FRAMES], first: f32, scale: f32, limit: i32) ->
     };
     for (out, &value) in block.deltas.iter_mut().zip(values) {
         let distance = value - block.last;
-        let magnitude = (f64::from(distance.abs()) * f64::from(inverse_scale) + 0.5).floor() as i32;
+        let rounded = (f64::from(distance.abs()) * f64::from(inverse_scale) + 0.5) as f32;
+        let magnitude = rounded.floor() as i32;
         let signed = if value < block.last {
             -magnitude
         } else {
@@ -40,8 +41,9 @@ fn quantize(values: &[f32; BLOCK_FRAMES], first: f32, scale: f32, limit: i32) ->
         };
         let delta = signed.clamp(-limit, limit - 1);
         *out = delta as i8;
-        block.last += delta as f32 * scale;
-        let error = (block.last - value).abs();
+        let next = f64::from(delta) * f64::from(scale) + f64::from(block.last);
+        let error = ((next - f64::from(value)) as f32).abs();
+        block.last = next as f32;
         block.total_error += error;
         block.max_error = block.max_error.max(error);
     }
@@ -73,7 +75,7 @@ fn filters() -> &'static [f32; 256] {
         for (position, filter) in filters[16..].iter_mut().enumerate() {
             let fraction = (f64::from(position as u32) / 240.0) as f32;
             let radians = 90.0 * f64::from(fraction) * f64::from(std::f32::consts::PI) / 180.0;
-            *filter = (1.0 - radians.sin()) as f32;
+            *filter = 1.0 - radians.sin() as f32;
         }
         filters
     })
@@ -183,10 +185,10 @@ pub(super) fn compress(
 
 impl Delta {
     pub(super) fn estimate_size(&self) -> usize {
-        // Stock selection truncates bits per step to whole bytes and excludes filter bytes.
+        // The comparison counts the packed steps and omits block filter bytes.
         self.vector_len * 4
-            + self.vector_len * (self.bits as usize / 8) * self.bytes.len()
-                / if self.bits == 4 { 9 } else { 17 }
+            + (self.vector_len * self.bits as usize).div_ceil(8)
+                * (self.bytes.len() / if self.bits == 4 { 9 } else { 17 })
     }
 
     pub(super) fn encode(

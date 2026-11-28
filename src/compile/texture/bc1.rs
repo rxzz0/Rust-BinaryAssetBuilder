@@ -83,14 +83,18 @@ pub(super) fn append_levels(
     width: usize,
     height: usize,
     levels: u32,
+    explicit_alpha: bool,
 ) -> Result<(), &'static str> {
+    let block_size = if explicit_alpha { 16 } else { 8 };
     let size: usize = (0..levels)
-        .map(|level| (width >> level).max(1).div_ceil(4) * (height >> level).max(1).div_ceil(4) * 8)
+        .map(|level| {
+            (width >> level).max(1).div_ceil(4) * (height >> level).max(1).div_ceil(4) * block_size
+        })
         .sum();
     dds.try_reserve_exact(size)
-        .map_err(|_| "DXT1 DDS is too large")?;
+        .map_err(|_| "compressed DDS is too large")?;
 
-    append_image(dds, width, height, |index| {
+    append_image(dds, width, height, explicit_alpha, |index| {
         pixels[index].map(|channel| f32::from(channel) / 255.0)
     });
     let mut mip = Vec::new();
@@ -99,28 +103,50 @@ pub(super) fn append_levels(
         let mip_height = (height >> level).max(1);
         mip.clear();
         mip.try_reserve_exact(mip_width * mip_height)
-            .map_err(|_| "DXT1 mip level is too large")?;
+            .map_err(|_| "compressed mip level is too large")?;
         resize::filter_mip(pixels, width, height, mip_width, mip_height, |pixel| {
             mip.push(pixel)
         });
-        append_image(dds, mip_width, mip_height, |index| mip[index]);
+        append_image(dds, mip_width, mip_height, explicit_alpha, |index| {
+            mip[index]
+        });
     }
     Ok(())
 }
 
-fn append_image(dds: &mut Vec<u8>, width: usize, height: usize, pixel: impl Fn(usize) -> [f32; 4]) {
+fn append_image(
+    dds: &mut Vec<u8>,
+    width: usize,
+    height: usize,
+    explicit_alpha: bool,
+    pixel: impl Fn(usize) -> [f32; 4],
+) {
     for y in (0..height).step_by(4) {
         for x in (0..width).step_by(4) {
             let block_width = (width - x).min(4);
             let block_height = (height - y).min(4);
             let mut rgb = [[0.0; 3]; 16];
+            let mut alpha = [0; 16];
             for row in 0..block_height {
                 for column in 0..block_width {
-                    let [blue, green, red, _] = pixel((y + row) * width + x + column);
-                    rgb[row * block_width + column] = [red, green, blue].map(f64::from);
+                    let [blue, green, red, opacity] = pixel((y + row) * width + x + column);
+                    let index = row * block_width + column;
+                    rgb[index] = [red, green, blue].map(f64::from);
+                    alpha[index] = (opacity * 15.0).round() as u8;
                 }
             }
-            let encoded = encode(&rgb[..block_width * block_height]);
+            if explicit_alpha {
+                let mut nibbles = 0u64;
+                for row in 0..4 {
+                    for column in 0..4 {
+                        let index =
+                            row.min(block_height - 1) * block_width + column.min(block_width - 1);
+                        nibbles |= u64::from(alpha[index]) << (4 * (row * 4 + column));
+                    }
+                }
+                dds.extend_from_slice(&nibbles.to_le_bytes());
+            }
+            let encoded = encode(&rgb[..block_width * block_height], explicit_alpha);
             dds.extend_from_slice(&encoded.pack(block_width, block_height));
         }
     }
@@ -165,7 +191,7 @@ fn nearest(color: Color, palette: &[Color]) -> (usize, f64) {
     best
 }
 
-fn encode(rgb: &[Color]) -> Candidate {
+fn encode(rgb: &[Color], explicit_alpha: bool) -> Candidate {
     let mut point = [[0.0; 3]; 16];
     let mut frequency = [0.0; 16];
     let mut members = [0; 16];
@@ -188,14 +214,20 @@ fn encode(rgb: &[Color]) -> Candidate {
     let [slow_four, slow_three] = if count == 1 {
         let bytes = rgb[0].map(|value| (value * 255.0).round() as u8);
         if bytes[0] == bytes[1] && bytes[1] == bytes[2] {
-            [gray_candidates()[usize::from(bytes[0])]; 2]
+            [gray_candidates(explicit_alpha)[usize::from(bytes[0])]; 2]
         } else {
-            [solid(rgb[0], 4), solid(rgb[0], 3)]
+            [solid(rgb[0], 4, explicit_alpha), solid(rgb[0], 3, false)]
         }
     } else {
         [4, 3].map(|colors| {
             let fit = fit_colors(points, frequency, colors);
-            let mut encoded = quantize_fit(fit, points, frequency, colors);
+            let mut encoded = quantize_fit(
+                fit,
+                points,
+                frequency,
+                colors,
+                explicit_alpha && colors == 4,
+            );
             let unique = encoded.selectors;
             for (dest, item) in encoded.selectors.iter_mut().zip(members) {
                 *dest = unique[item];
@@ -206,6 +238,9 @@ fn encode(rgb: &[Color]) -> Candidate {
     let mut best = slow_four;
     let mut error = color_error(best, points, frequency);
     for candidate in [slow_three, fast(rgb, 3), fast(rgb, 4)] {
+        if explicit_alpha && candidate.colors == 3 {
+            continue;
+        }
         let distance = color_error(candidate, points, frequency);
         if distance < error {
             error = distance;
@@ -450,7 +485,13 @@ fn fit_order(
     }
     best
 }
-fn quantize_fit(fit: Fit, points: &[Color], frequency: &[f64], requested: usize) -> Candidate {
+fn quantize_fit(
+    fit: Fit,
+    points: &[Color],
+    frequency: &[f64],
+    requested: usize,
+    explicit_alpha: bool,
+) -> Candidate {
     let [a, b] = fit.endpoints;
     let extrapolate = |pos: f64| std::array::from_fn(|i| a[i] + pos * (b[i] - a[i]));
     let mut best = (Candidate::new([[0; 3]; 2], 4), f64::INFINITY);
@@ -465,8 +506,11 @@ fn quantize_fit(fit: Fit, points: &[Color], frequency: &[f64], requested: usize)
             best = result;
         }
     };
-    consider(fit.colors.max(3), 0.0, 1.0);
-    if fit.colors == 2 {
+    consider(if explicit_alpha { 4 } else { fit.colors.max(3) }, 0.0, 1.0);
+    if explicit_alpha && points.len() == 2 {
+        return best.0;
+    }
+    if fit.colors == 2 && !explicit_alpha {
         consider(3, -1.0, 1.0);
         consider(3, 0.0, 2.0);
     }
@@ -545,14 +589,17 @@ fn quantize(
     (best, total)
 }
 
-fn gray_candidates() -> &'static [Candidate; 256] {
-    static TABLE: OnceLock<[Candidate; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| {
+fn gray_candidates(explicit_alpha: bool) -> &'static [Candidate; 256] {
+    static TABLES: [OnceLock<[Candidate; 256]>; 2] = [const { OnceLock::new() }; 2];
+    TABLES[usize::from(explicit_alpha)].get_or_init(|| {
         let mut output = [Candidate::new([[0; 3]; 2], 4); 256];
         let mut scores = [(u16::MAX, u16::MAX); 256];
         for (colors, selector, a_weight, b_weight) in
             [(4, 0, 1, 0), (4, 2, 2, 1), (3, 2, 1, 1), (4, 3, 1, 2)]
         {
+            if explicit_alpha && colors == 3 {
+                continue;
+            }
             let mut ramp = [[(u16::MAX, 0, 0); 256]; 2];
             for channel in 0..2 {
                 for b in 0..=MAX_CODE[channel] {
@@ -585,10 +632,13 @@ fn gray_candidates() -> &'static [Candidate; 256] {
     })
 }
 
-fn solid(rgb: Color, requested: usize) -> Candidate {
+fn solid(rgb: Color, requested: usize, explicit_alpha: bool) -> Candidate {
     let mut best = (Candidate::new([[0; 3]; 2], requested), f64::INFINITY);
     let target = rgb.map(|value| value * 255.0);
     for (mode, grid) in solid_grid().iter().enumerate().take(requested - 1) {
+        if explicit_alpha && mode == 1 {
+            continue;
+        }
         let mut endpoints = [[0; 3]; 2];
         let mut distance = 0.0;
         for i in 0..3 {
