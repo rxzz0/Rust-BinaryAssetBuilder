@@ -317,6 +317,44 @@ fn encode_root_attributes(
         .chain(attributes.iter().map(|(name, _)| name.as_str()))
         .collect();
     validate_attributes(node, &allowed, path)?;
+    // Assign reference indices in XML order while allocating field data in layout order.
+    let mut reference_words = Vec::new();
+    for attribute in node.attributes().filter(|attr| attr.namespace().is_none()) {
+        let name = attribute.name();
+        let raw = attribute.value();
+        let Some((_, kind)) = attributes.iter().find(|field| field.0 == name) else {
+            continue;
+        };
+        let word = match kind.as_str() {
+            "AudioEventInfoRef" => super::game_object::audio_reference(
+                raw,
+                path,
+                &mut out.references,
+                &mut out.reference_types,
+            )?,
+            "FXListRef" | "WeaponRef" | "GameObjectWeakRef" => {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let ty = match kind.as_str() {
+                    "FXListRef" => "FXList",
+                    "WeaponRef" => "WeaponTemplate",
+                    _ => "GameObject",
+                };
+                let value = raw.split_once('\\').map_or(raw, |(value, _)| value);
+                let id = asset_reference(value, ty, path)?;
+                out.reference_types.push(id.type_id);
+                if kind == "GameObjectWeakRef" {
+                    id.instance_id
+                } else {
+                    out.references.push(id.into());
+                    out.references.len() as u32
+                }
+            }
+            _ => continue,
+        };
+        reference_words.push((name, word));
+    }
     for (name, kind) in attributes {
         let Some(raw) = node.attribute(name.as_str()) else {
             continue;
@@ -376,30 +414,11 @@ fn encode_root_attributes(
             | "WeaponReloadType"
             | "VirtualDamageType"
             | "FXTriggerType" => weapon_enum(raw, kind, path)?,
-            "AudioEventInfoRef" => super::game_object::audio_reference(
-                raw,
-                path,
-                &mut out.references,
-                &mut out.reference_types,
-            )?,
-            "FXListRef" | "WeaponRef" | "GameObjectWeakRef" => {
-                if raw.trim().is_empty() {
-                    continue;
-                }
-                let ty = match kind.as_str() {
-                    "FXListRef" => "FXList",
-                    "WeaponRef" => "WeaponTemplate",
-                    _ => "GameObject",
-                };
-                let value = raw.split_once('\\').map_or(raw, |(value, _)| value);
-                let id = asset_reference(value, ty, path)?;
-                out.reference_types.push(id.type_id);
-                if kind == "GameObjectWeakRef" {
-                    id.instance_id
-                } else {
-                    out.references.push(id.into());
-                    out.references.len() as u32
-                }
+            "AudioEventInfoRef" | "FXListRef" | "WeaponRef" | "GameObjectWeakRef" => {
+                reference_words
+                    .iter()
+                    .find(|(field, _)| *field == name)
+                    .map_or(0, |(_, word)| *word)
             }
             _ => {
                 return Err(invalid(

@@ -1,0 +1,3 @@
+<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+<GameObject id="ParticleBoneProbe"><Draws><ScriptedModelDraw id="Draw"><ModelConditionState ParseCondStateType="PARSE_DEFAULT"><ParticleSysBone BoneName="" FollowBone="true"/><ParticleSysBone BoneName=""/><ParticleSysBone/></ModelConditionState></ScriptedModelDraw></Draws><Body><PropBody id="Body"/></Body></GameObject>
+</AssetDeclaration>

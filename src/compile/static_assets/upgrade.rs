@@ -112,25 +112,23 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
         "false" | "0" => 0,
         _ => return Err(invalid(path, "invalid WaypointQueueable")),
     };
-    for (name, kind, offset) in REFERENCES {
-        if let Some(value) = node
-            .attribute(name)
-            .filter(|value| !value.trim().is_empty())
-        {
+    for attribute in node.attributes() {
+        let name = attribute.name();
+        let value = attribute.value();
+        if attribute.namespace().is_some() || value.trim().is_empty() {
+            continue;
+        }
+        if let Some((_, kind, offset)) = REFERENCES.iter().copied().find(|field| field.0 == name) {
             let id = reference(value, kind, path)?;
             result.reference_types.push(id.type_id);
             result.references.push(id.into());
             binary.word(offset, result.references.len() as u32);
             result.imports.push(offset as u32);
+        } else if name == "UseObjectTemplateForCostDiscount" {
+            let id = reference(value, "GameObject", path)?;
+            result.reference_types.push(id.type_id);
+            binary.word(0x64, id.instance_id);
         }
-    }
-    if let Some(value) = node
-        .attribute("UseObjectTemplateForCostDiscount")
-        .filter(|value| !value.trim().is_empty())
-    {
-        let id = reference(value, "GameObject", path)?;
-        result.reference_types.push(id.type_id);
-        binary.word(0x64, id.instance_id);
     }
     let mut children = significant_children(node);
     if let Some(dependency) = children.next() {

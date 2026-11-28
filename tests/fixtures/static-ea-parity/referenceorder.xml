@@ -1,0 +1,22 @@
+<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+<AudioEvent id="Sound"/>
+<FXList id="Fire"><NuggetList/></FXList>
+<FXList id="Vet"><NuggetList/></FXList>
+<EvaEvent id="Local"><SideSound Side="Allies" Sound="Sound"/></EvaEvent>
+<EvaEvent id="Ally"><SideSound Side="Japan" Sound="Sound"/></EvaEvent>
+<WeaponTemplate id="WeaponA" FireFX="Fire" FireVeteranFX="Vet" FireSound="Sound"/>
+<WeaponTemplate id="WeaponB" FireSound="Sound" FireFX="Fire" FireVeteranFX="Vet"/>
+<WeaponTemplate id="WeaponParent" FireFX="Fire" FireVeteranFX="Vet"/>
+<WeaponTemplate id="WeaponChild" inheritFrom="WeaponParent" FireSound="Sound"/>
+<UpgradeTemplate id="UpgradeA" LocalPlayerGainsUpgradeEvaEvent="Local" AlliedPlayerGainsUpgradeEvaEvent="Ally" ResearchSound="Sound"/>
+<UpgradeTemplate id="UpgradeB" ResearchSound="Sound" LocalPlayerGainsUpgradeEvaEvent="Local" AlliedPlayerGainsUpgradeEvaEvent="Ally"/>
+<UpgradeTemplate id="UpgradeParent" LocalPlayerGainsUpgradeEvaEvent="Local" AlliedPlayerGainsUpgradeEvaEvent="Ally"/>
+<UpgradeTemplate id="UpgradeChild" inheritFrom="UpgradeParent" ResearchSound="Sound"/>
+<WeaponTemplate id="WeaponC" PreAttackWeapon="WeaponA" FireFX="Fire" FireSoundPerClip="Sound" FireSound="Sound" FiringLoopSound="Sound"/>
+
+<UpgradeTemplate id="UpgradeC" AlliedPlayerGainsUpgradeEvaEvent="Ally" UseObjectTemplateForCostDiscount="Discount" LocalPlayerGainsUpgradeEvaEvent="Local" ResearchSound="Sound"/>
+<FXParticleSystemTemplate id="ParticleAbsent"><Physics/><Draw/><Volume/><Velocity/></FXParticleSystemTemplate>
+<FXParticleSystemTemplate id="ParticleEmpty" EmitterSound=""><Physics/><Draw/><Volume/><Velocity/></FXParticleSystemTemplate>
+<FXParticleSystemTemplate id="ParticleNamed" EmitterSound="Sound"><Physics/><Draw/><Volume/><Velocity/></FXParticleSystemTemplate>
+<FXParticleSystemTemplate id="ParticleMissing" EmitterSound="External"><Physics/><Draw/><Volume/><Velocity/></FXParticleSystemTemplate>
+</AssetDeclaration>

@@ -391,7 +391,9 @@ impl AnimationEncoder<'_, '_> {
                 return Err(invalid(path, "ParticleSysBone cannot contain content"));
             }
             let offset = start + index * 0x24;
-            self.string(node, "BoneName", offset)?;
+            if let Some(bone_name) = node.attribute("BoneName") {
+                self.data.string(offset, bone_name)?;
+            }
             self.reference(
                 node,
                 "FXParticleSystemTemplate",

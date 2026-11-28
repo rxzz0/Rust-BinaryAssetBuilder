@@ -601,6 +601,32 @@ fn game_object_rejects_nonfinite_health() {
 }
 
 #[test]
+fn sdk_static_reference_order_and_explicit_empty_fields_match_ea() {
+    let root = scratch_root();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    copy_bundled_sdk_schema(repo, &root);
+    let fixtures = repo.join("tests/fixtures/static-ea-parity");
+    let data = root.join("Mods/GenEvoParity555/Data");
+    let output = root.join("builtmods");
+    fs::create_dir_all(&data).unwrap();
+
+    for name in ["referenceorder", "particlebone"] {
+        let xml = format!("{name}.xml");
+        let input = data.join(&xml);
+        fs::copy(fixtures.join(xml), &input).unwrap();
+        compile_sdk_static(&input, &root, &output).unwrap();
+
+        for suffix in ["bin", "imp", "relo", "manifest"] {
+            let file = format!("{name}.{suffix}");
+            let actual = fs::read(output.join("mods/genevoparity555/data").join(&file)).unwrap();
+            let expected = fs::read(fixtures.join(&file)).unwrap();
+            assert_eq!(actual, expected, "{file}");
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sdk_static_builds_without_an_ea_compiler_and_preserves_outputs_on_failure() {
     let root = scratch_root();
     let data = root.join("Mods/Example/Data");

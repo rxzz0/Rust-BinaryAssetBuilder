@@ -74,7 +74,7 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
     }
     for attribute in node
         .attributes()
-        .filter(|attr| !attr.value().trim().is_empty())
+        .filter(|attr| attr.name() == "EmitterSound" || !attr.value().trim().is_empty())
     {
         let value = attribute.value();
         match attribute.name() {
@@ -92,7 +92,9 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
             }
             "EmitterSound" => {
                 let offset = data.allocate(0x28, 4)?;
-                write_import(value, "BaseAudioEventInfo", offset, &mut data, &mut out)?;
+                if !value.trim().is_empty() {
+                    write_import(value, "BaseAudioEventInfo", offset, &mut data, &mut out)?;
+                }
             }
             _ => {}
         }
