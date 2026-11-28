@@ -1,7 +1,8 @@
 use super::super::asset_reference;
 use crate::compile::{AssetReference, SAGE_NS, invalid, string_hashes::StringHashes};
+use crate::hash::fast_hash;
 use roxmltree::{Document, Node};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,12 +15,15 @@ const SAGE_SCHEMA: &str = "uri:ea.com:eala:asset:schema";
 #[derive(Default)]
 pub(in crate::compile) struct Schema {
     types: HashMap<String, Type>,
+    type_order: Vec<String>,
     pub(in crate::compile) assets: Vec<(String, String)>,
 }
 
 #[derive(Default)]
 struct Type {
     base: Option<String>,
+    named: bool,
+    simple: bool,
     reference_target: Option<String>,
     fields: Vec<Field>,
     children: Vec<Field>,
@@ -64,54 +68,8 @@ impl Shape<'_> {
 impl Schema {
     pub(in crate::compile) fn load(root: &Path) -> io::Result<Self> {
         let root = fs::canonicalize(root).map_err(|error| invalid(root, error))?;
-        let mut pending = vec![root.join("CnC3Types.xsd")];
-        let mut visited = HashSet::<PathBuf>::new();
         let mut schema = Self::default();
-        while let Some(path) = pending.pop() {
-            let path = fs::canonicalize(&path).map_err(|error| invalid(&path, error))?;
-            if !path.starts_with(&root) {
-                return Err(invalid(
-                    &path,
-                    "schema include leaves the SDK schema directory",
-                ));
-            }
-            if !visited.insert(path.clone()) {
-                continue;
-            }
-            let xml = fs::read_to_string(&path).map_err(|error| invalid(&path, error))?;
-            let document = Document::parse(&xml).map_err(|error| invalid(&path, error))?;
-            let directory = path.parent().expect("schema parent");
-            for node in document.root_element().children().filter(Node::is_element) {
-                if node.has_tag_name((XSD, "include")) {
-                    let location = node
-                        .attribute("schemaLocation")
-                        .ok_or_else(|| invalid(&path, "missing schemaLocation"))?;
-                    pending.push(directory.join(location));
-                } else if node.has_tag_name((XSD, "element"))
-                    && node.attribute("name") == Some("AssetDeclaration")
-                {
-                    for choice in node
-                        .descendants()
-                        .filter(|child| child.has_tag_name((XSD, "choice")))
-                    {
-                        schema.assets.extend(choice.children().filter_map(|child| {
-                            if child.has_tag_name((XSD, "element")) {
-                                Some((
-                                    child.attribute("name")?.to_owned(),
-                                    type_name(child.attribute("type")?),
-                                ))
-                            } else {
-                                None
-                            }
-                        }));
-                    }
-                } else if is_type(node)
-                    && let Some(name) = node.attribute("name")
-                {
-                    schema.read_type(name, node);
-                }
-            }
-        }
+        schema.load_file(&root, &root.join("CnC3Types.xsd"), &mut HashSet::new())?;
         if !schema.types.contains_key("AudioEventOverridable")
             && schema.types.contains_key("AudioEvent")
         {
@@ -127,8 +85,69 @@ impl Schema {
         Ok(schema)
     }
 
+    fn load_file(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        visited: &mut HashSet<PathBuf>,
+    ) -> io::Result<()> {
+        let path = fs::canonicalize(path).map_err(|error| invalid(path, error))?;
+        if !path.starts_with(root) {
+            return Err(invalid(
+                &path,
+                "schema include leaves the SDK schema directory",
+            ));
+        }
+        if !visited.insert(path.clone()) {
+            return Ok(());
+        }
+        let xml = fs::read_to_string(&path).map_err(|error| invalid(&path, error))?;
+        let document = Document::parse(&xml).map_err(|error| invalid(&path, error))?;
+        let directory = path.parent().expect("schema parent");
+        let entries = document.root_element().children().filter(Node::is_element);
+        // EA registers included schemas before the schema that includes them.
+        for node in entries
+            .clone()
+            .filter(|node| node.has_tag_name((XSD, "include")))
+        {
+            let location = node
+                .attribute("schemaLocation")
+                .ok_or_else(|| invalid(&path, "missing schemaLocation"))?;
+            self.load_file(root, &directory.join(location), visited)?;
+        }
+        for node in entries {
+            if node.has_tag_name((XSD, "element"))
+                && node.attribute("name") == Some("AssetDeclaration")
+            {
+                for choice in node
+                    .descendants()
+                    .filter(|child| child.has_tag_name((XSD, "choice")))
+                {
+                    self.assets.extend(choice.children().filter_map(|child| {
+                        if child.has_tag_name((XSD, "element")) {
+                            Some((
+                                child.attribute("name")?.to_owned(),
+                                type_name(child.attribute("type")?),
+                            ))
+                        } else {
+                            None
+                        }
+                    }));
+                }
+            } else if is_type(node)
+                && let Some(name) = node.attribute("name")
+            {
+                self.type_order.push(name.to_owned());
+                self.read_type(name, node);
+            }
+        }
+        Ok(())
+    }
+
     fn read_type(&mut self, name: &str, node: Node<'_, '_>) {
         let mut kind = Type {
+            named: node.attribute("name").is_some(),
+            simple: node.has_tag_name((XSD, "simpleType")),
             reference_target: node.attribute((SAGE_SCHEMA, "refType")).map(str::to_owned),
             ..Type::default()
         };
@@ -230,32 +249,34 @@ impl Schema {
     }
 
     pub(in crate::compile) fn dependency_counts(&self) -> HashMap<&str, usize> {
-        let direct: HashMap<_, _> = self
-            .types
-            .keys()
-            .map(String::as_str)
-            .filter(|kind| self.derives_from(kind, "BaseAssetType"))
-            .map(|kind| {
-                let mut targets = HashSet::new();
-                self.collect_strong_targets(kind, &mut HashSet::new(), &mut targets);
-                (kind, targets)
-            })
+        // EA shares its visited set across schema declarations, and expands
+        // dependencies in type ID order. Both affect cycles in the schema graph.
+        let mut visited = HashSet::new();
+        let mut direct = BTreeMap::new();
+        for name in &self.type_order {
+            if self.derives_from(name, "BaseAssetType") {
+                let mut targets = Vec::new();
+                self.collect_strong_targets(name, &mut visited, &mut targets);
+                direct.insert(fast_hash(name.as_bytes()), (name.as_str(), targets));
+            }
+        }
+        let mut expanded = HashMap::new();
+        for &id in direct.keys() {
+            expand_dependencies(id, &direct, &mut expanded);
+        }
+        let mut counts: HashMap<_, _> = direct
+            .into_iter()
+            .map(|(id, (name, _))| (name, expanded[&id].len()))
             .collect();
-        direct
-            .iter()
-            .map(|(&kind, targets)| {
-                let mut reachable = HashSet::new();
-                let mut pending: Vec<_> = targets.iter().copied().collect();
-                while let Some(target) = pending.pop() {
-                    if reachable.insert(target)
-                        && let Some(children) = direct.get(target)
-                    {
-                        pending.extend(children);
-                    }
-                }
-                (kind, reachable.len())
-            })
-            .collect()
+        if let Some(name) = self
+            .types
+            .get_key_value("AudioEventOverridable")
+            .map(|(name, _)| name.as_str())
+        {
+            let count = counts.get("AudioEvent").copied().unwrap_or(0);
+            counts.entry(name).or_insert(count);
+        }
+        counts
     }
 
     pub(super) fn derives_from<'a>(&'a self, mut kind: &'a str, base: &str) -> bool {
@@ -271,33 +292,45 @@ impl Schema {
         false
     }
 
-    fn collect_strong_targets<'a>(
-        &'a self,
-        kind: &'a str,
-        visited: &mut HashSet<&'a str>,
-        targets: &mut HashSet<&'a str>,
+    fn collect_strong_targets(
+        &self,
+        kind: &str,
+        visited: &mut HashSet<u32>,
+        targets: &mut Vec<u32>,
     ) {
-        if !visited.insert(kind) {
-            return;
-        }
         let Some(entry) = self.types.get(kind) else {
             return;
         };
-        if let Some(target) = entry.reference_target.as_deref()
-            && self.derives_from(kind, "AssetReference")
-        {
-            targets.insert(target);
+        if entry.named && !visited.insert(fast_hash(kind.as_bytes())) {
+            return;
         }
         if let Some(base) = entry.base.as_deref() {
             self.collect_strong_targets(base, visited, targets);
         }
-        for field in entry.fields.iter().chain(&entry.children) {
-            if let Some(target) = field.reference_target.as_deref()
-                && self.derives_from(&field.kind, "AssetReference")
-            {
-                targets.insert(target);
+        if entry.simple {
+            self.add_strong_target(kind, entry.reference_target.as_deref(), targets);
+        }
+        for field in &entry.fields {
+            // The attribute overload in EA reads the simple type directly.
+            if let Some(kind) = self.types.get(&field.kind) {
+                self.add_strong_target(&field.kind, kind.reference_target.as_deref(), targets);
             }
+            self.add_strong_target(&field.kind, field.reference_target.as_deref(), targets);
+        }
+        for field in &entry.children {
             self.collect_strong_targets(&field.kind, visited, targets);
+            self.add_strong_target(&field.kind, field.reference_target.as_deref(), targets);
+        }
+    }
+
+    fn add_strong_target(&self, kind: &str, target: Option<&str>, targets: &mut Vec<u32>) {
+        if let Some(target) = target
+            && self.derives_from(kind, "AssetReference")
+        {
+            let id = fast_hash(target.as_bytes());
+            if !targets.contains(&id) {
+                targets.push(id);
+            }
         }
     }
 
@@ -529,6 +562,26 @@ fn add_weak_reference(
     Ok(())
 }
 
+fn expand_dependencies(
+    id: u32,
+    direct: &BTreeMap<u32, (&str, Vec<u32>)>,
+    expanded: &mut HashMap<u32, HashSet<u32>>,
+) {
+    if expanded.contains_key(&id) {
+        return;
+    }
+    let children = &direct[&id].1;
+    expanded.insert(id, children.iter().copied().collect());
+    for &child in children {
+        if child != id && direct.contains_key(&child) {
+            expand_dependencies(child, direct, expanded);
+            let mut dependencies = expanded.remove(&id).expect("registered schema type");
+            dependencies.extend(&expanded[&child]);
+            expanded.insert(id, dependencies);
+        }
+    }
+}
+
 fn is_type(node: Node<'_, '_>) -> bool {
     node.has_tag_name((XSD, "complexType")) || node.has_tag_name((XSD, "simpleType"))
 }
@@ -557,6 +610,23 @@ fn type_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::compile::static_assets::game_object::{Element, Join};
+
+    #[test]
+    fn stock_schema_dependency_counts_match_ea() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/ra3/xsd");
+        let schema = Schema::load(&root).unwrap();
+        let counts = schema.dependency_counts();
+        let expected = include_str!("../../../../tests/fixtures/ra3-schema-dependency-counts.csv");
+        for row in expected.lines() {
+            let (_, fields) = row.split_once(',').unwrap();
+            let (name, count) = fields.split_once(',').unwrap();
+            assert_eq!(
+                counts.get(name).copied(),
+                Some(count.parse().unwrap()),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn merges_game_object_modules_and_flags_using_schema_order() {
