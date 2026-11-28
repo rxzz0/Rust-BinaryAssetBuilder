@@ -1,28 +1,40 @@
-use super::{ByteOrder, HEADER_SIZE, Manifest, ManifestError, entry_size};
+use super::{AssetId, ByteOrder, HEADER_SIZE, Manifest, ManifestError, entry_size};
 use std::collections::HashMap;
 
 impl Manifest<'_> {
     /// Encodes the manifest, preserving asset and referenced stream order.
     pub fn encode(&self) -> Result<Vec<u8>, ManifestError> {
-        self.encode_names(true)
+        self.encode_tables(true, &[])
     }
 
     pub(crate) fn encode_resolver_assets(&self) -> Result<Vec<u8>, ManifestError> {
-        self.encode_names(false)
+        self.encode_tables(false, &[])
     }
 
-    fn encode_names(&self, deduplicate: bool) -> Result<Vec<u8>, ManifestError> {
+    pub(crate) fn encode_with_weak_references(
+        &self,
+        weak_references: &[Vec<AssetId>],
+    ) -> Result<Vec<u8>, ManifestError> {
+        self.encode_tables(true, weak_references)
+    }
+
+    fn encode_tables(
+        &self,
+        deduplicate: bool,
+        weak_references: &[Vec<AssetId>],
+    ) -> Result<Vec<u8>, ManifestError> {
         entry_size(self.version)?;
         let mut output = vec![0; HEADER_SIZE];
         let mut references = Vec::new();
         let mut asset_names = NameBuffer::default();
         let mut source_names = NameBuffer::default();
 
-        for asset in &self.assets {
+        for (index, asset) in self.assets.iter().enumerate() {
             let reference_offset = entry_field(references.len(), "asset reference offset")?;
             let ids = asset.references.iter();
             let reference_count = entry_field(ids.len(), "asset reference count")?;
-            for id in ids {
+            // EA writes resolved weak IDs to the table but counts only strong IDs in the entry.
+            for id in ids.chain(weak_references.get(index).into_iter().flatten().copied()) {
                 for value in [id.type_id, id.instance_id] {
                     references.extend_from_slice(&self.byte_order.u32_bytes(value));
                 }

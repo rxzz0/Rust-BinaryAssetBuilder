@@ -781,6 +781,84 @@ fn sdk_static_reuses_stock_assets_also_present_in_instance_includes() {
 }
 
 #[test]
+fn sdk_static_selects_referenced_instances_from_distinct_sources() {
+    let root = scratch_root();
+    let data = root.join("Mods/Example/Data");
+    let built = root.join("BuiltMods");
+    let schemas = root.join("Schemas/xsd");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&built).unwrap();
+    fs::create_dir_all(&schemas).unwrap();
+    fs::create_dir(root.join("SageXml")).unwrap();
+    let stock = root.join("SageXml/Static.xml");
+    fs::write(
+        &stock,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset"><LogicCommand id="StockCommand" Type="STOP"/></AssetDeclaration>"#,
+    )
+    .unwrap();
+    let manifest = compile_static(&stock, &root, &built).unwrap().manifest;
+    fs::write(built.join("static.manifest"), manifest).unwrap();
+    fs::write(
+        schemas.join("CnC3Types.xsd"),
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xas="uri:ea.com:eala:asset:schema">
+            <xs:simpleType name="WeakReference"><xs:restriction base="xs:string"/></xs:simpleType>
+            <xs:simpleType name="GameObjectWeakRef" xas:refType="GameObject"><xs:restriction base="WeakReference"/></xs:simpleType>
+            <xs:complexType name="GameObject"><xs:sequence>
+                <xs:element name="EquivalentTo" type="GameObjectWeakRef" minOccurs="0"/>
+                <xs:element name="Body"><xs:complexType><xs:choice><xs:element name="PropBody"/></xs:choice></xs:complexType></xs:element>
+            </xs:sequence></xs:complexType>
+        </xs:schema>"#,
+    )
+    .unwrap();
+    fs::write(
+        data.join("Instances.xml"),
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <LogicCommand id="StockCommand" Type="STOP"/>
+            <GameObject id="Target"><Body><PropBody id="Body"/></Body></GameObject>
+            <GameObject id="Unused"><Body><PropBody id="Body"/></Body></GameObject>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let input = data.join("Mod.xml");
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <Includes>
+                <Include type="reference" source="DATA:Static.xml"/>
+                <Include type="instance" source="Instances.xml"/>
+            </Includes>
+            <LogicCommandSet id="Commands"><Cmd>StockCommand</Cmd></LogicCommandSet>
+            <GameObject id="Owner"><EquivalentTo>Target</EquivalentTo><Body><PropBody id="Body"/></Body></GameObject>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    compile_sdk_static(&input, &root, &built).unwrap();
+    let bytes = fs::read(built.join("mods/example/data/mod.manifest")).unwrap();
+    let manifest = Manifest::parse(&bytes).unwrap();
+    assert_eq!(manifest.assets.len(), 4);
+    assert!(
+        manifest
+            .assets
+            .iter()
+            .any(|asset| asset.name == b"GameObject:Target")
+    );
+    assert!(
+        manifest
+            .assets
+            .iter()
+            .any(|asset| asset.name == b"LogicCommand:StockCommand")
+    );
+    let owner = manifest
+        .assets
+        .iter()
+        .find(|asset| asset.name == b"GameObject:Owner")
+        .unwrap();
+    assert_eq!(owner.references.iter().len(), 0);
+    assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 16);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sdk_static_copies_mp3_sidecars_and_links_music_tracks() {
     let root = scratch_root();
     let data = root.join("Mods/Example/Data");

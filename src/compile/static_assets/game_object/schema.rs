@@ -372,7 +372,9 @@ impl Schema {
         path: &Path,
     ) -> io::Result<Vec<AssetReference>> {
         let mut references = Vec::new();
-        self.find_weak_references(node, node.tag_name().name(), path, &mut references)?;
+        if self.types.contains_key("WeakReference") {
+            self.find_weak_references(node, node.tag_name().name(), path, &mut references)?;
+        }
         Ok(references)
     }
 

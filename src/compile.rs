@@ -271,6 +271,7 @@ fn compile_with_source_references(
         reference_mode,
         source_references,
         referenced_manifests: Vec::new(),
+        reference_sources: HashSet::new(),
         external_ids: HashSet::new(),
         map_mod_ids: HashSet::new(),
     };
@@ -496,6 +497,7 @@ struct Compiler<'a> {
     reference_mode: ReferenceMode,
     map_art_path: Option<PathBuf>,
     referenced_manifests: Vec<String>,
+    reference_sources: HashSet<PathBuf>,
     external_ids: HashSet<AssetId>,
     map_mod_ids: HashSet<AssetId>,
 }
@@ -1016,16 +1018,14 @@ impl Compiler<'_> {
         let mut pending = Vec::new();
         while index < self.assets.len() {
             let asset = &self.assets[index];
-            let weak = asset
-                .weak_references
-                .iter()
-                .filter(|_| self.reference_mode == ReferenceMode::Map);
-            for reference in asset.references.iter().chain(weak) {
+            for reference in asset.references.iter().chain(&asset.weak_references) {
                 if reference.local_id(&self.ids).is_some() {
                     continue;
                 }
-                if self.reference_mode == ReferenceMode::Map
-                    && reference.id.type_id == BASE_ASSET_TYPE
+                if matches!(
+                    self.reference_mode,
+                    ReferenceMode::SdkStatic | ReferenceMode::Map
+                ) && reference.id.type_id == BASE_ASSET_TYPE
                 {
                     let mut matches = self
                         .tentative
@@ -1056,29 +1056,36 @@ impl Compiler<'_> {
                 if self.ids.contains(&id) {
                     continue;
                 }
-                // A stock manifest already supplies this instance for SDK builds.
-                if self.reference_mode == ReferenceMode::SdkStatic
-                    && self.external_ids.contains(&id)
-                {
-                    continue;
-                }
                 let Some(candidates) = self.tentative.get(&id) else {
                     continue;
                 };
-                let candidate = match candidates.as_slice() {
-                    [candidate] => Some(candidate),
-                    candidates if self.reference_mode == ReferenceMode::Map => {
-                        // Keep include order for repeated base declarations. Explicit
-                        // same-ID overrides precede the declarations they replace.
-                        Self::map_candidate(candidates.iter()).filter(|selected| {
-                            candidates
-                                .iter()
-                                .filter(|candidate| candidate.order == selected.order)
-                                .count()
-                                == 1
-                        })
+                let candidate = if self.reference_mode == ReferenceMode::SdkStatic {
+                    // An explicit instance from a different document takes precedence
+                    // over a catalog entry. A shared reference source stays external.
+                    let mut candidates = candidates.iter().filter(|candidate| {
+                        !self.external_ids.contains(&id)
+                            || !self.reference_sources.contains(&candidate.path)
+                    });
+                    let Some(first) = candidates.next() else {
+                        continue;
+                    };
+                    candidates.next().is_none().then_some(first)
+                } else {
+                    match candidates.as_slice() {
+                        [candidate] => Some(candidate),
+                        candidates if self.reference_mode == ReferenceMode::Map => {
+                            // Keep include order for repeated base declarations. Explicit
+                            // same-ID overrides precede the declarations they replace.
+                            Self::map_candidate(candidates.iter()).filter(|selected| {
+                                candidates
+                                    .iter()
+                                    .filter(|candidate| candidate.order == selected.order)
+                                    .count()
+                                    == 1
+                            })
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 };
                 let Some(candidate) = candidate else {
                     return Err(invalid(
@@ -1090,7 +1097,11 @@ impl Compiler<'_> {
                     ));
                 };
                 let candidate = candidate.clone();
-                if self.reference_mode != ReferenceMode::Map && self.external_ids.contains(&id) {
+                if !matches!(
+                    self.reference_mode,
+                    ReferenceMode::SdkStatic | ReferenceMode::Map
+                ) && self.external_ids.contains(&id)
+                {
                     return Err(invalid(
                         &candidate.path,
                         "instance and external reference resolve to the same asset ID",
@@ -1177,8 +1188,10 @@ impl Compiler<'_> {
         let mut asset = static_assets::compile_asset_with_resolver(node, path, source, |value| {
             self.resolve(path, value)
         })?;
-        if self.reference_mode == ReferenceMode::Map
-            && let Some(schema) = &self.game_object_schema
+        if matches!(
+            self.reference_mode,
+            ReferenceMode::SdkStatic | ReferenceMode::Map
+        ) && let Some(schema) = &self.game_object_schema
         {
             asset.weak_references = schema.weak_references(node, path)?;
         }
@@ -1270,6 +1283,9 @@ impl Compiler<'_> {
                 error
             }
         })?;
+        if self.reference_mode == ReferenceMode::SdkStatic {
+            self.reference_sources.insert(target.clone());
+        }
         let relative = sdk_relative_path(&target, &self.root, &self.redirects)
             .or_else(|| {
                 if self.is_external_map_file(&target) {
@@ -1765,6 +1781,22 @@ impl Compiler<'_> {
                 assets.push(entry);
             }
         }
+        let mut weak_references = Vec::new();
+        if self.reference_mode == ReferenceMode::SdkStatic {
+            let included_instances: HashSet<_> = self
+                .ids
+                .iter()
+                .filter(|id| !self.static_asset_locations.contains_key(id))
+                .copied()
+                .collect();
+            weak_references.extend(order.iter().map(|&index| {
+                self.assets[index]
+                    .weak_references
+                    .iter()
+                    .filter_map(|reference| reference.external_id(&included_instances))
+                    .collect()
+            }));
+        }
         assets.extend(order.into_iter().map(|index| {
             let asset = &self.assets[index];
             let references = &resolved_references[index];
@@ -1838,7 +1870,7 @@ impl Compiler<'_> {
                 )
                 .collect(),
         }
-        .encode()
+        .encode_with_weak_references(&weak_references)
         .map_err(io::Error::other)?;
         if let Some(log) = &self.log {
             log.complete();
