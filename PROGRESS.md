@@ -2,6 +2,7 @@
 
 ## Open work
 
+- **Reborn stream parity.** The Rust manifest is 17,666 bytes smaller and describes 978,648 fewer `.bin` payload bytes than EA. Compare matched clean builds and trace why 98 EA entries are absent, including 54 WorldBuilder GameObjects, 34 referenced or stock LocomotorTemplates, and mod-sourced GameObjects. Start with the `Mod.xml` include chain for `AlliedAntiVehicleVehicleTech3.xml`. For the separate AudioFile layout difference, get one declaration and WAV, plus the matching EA asset if available.
 - **GenEvo stream parity.** Rebuild from the same GenEvo checkout with Steps 6–8 enabled in both modes and compare the fresh manifests. The `sgr_clouds` and scaffold animation samples now match EA. The fresh manifests will show how many other animation differences remain. A stock-only probe explicitly included `YU_HotelDebris` and five crates and matched sizes, hashes and references for all 13 residual IDs. If those IDs are still absent on rebuild, trace how GenEvo loads those six XML declarations. The tester can keep assets local and share the manifests or diff.
 - **Stock Global Data parity.** The full stock probe builds past `AIMicroManagerLibrary.xml` and emits the same 11,268 asset IDs as the existing EA stream. Per-asset payloads, relocations and imports match. The comparison reports instance hash differences on 243 PathMusicEvent and 176 AIPersonalityDefinition assets, as well as stream checksum and ordering differences. Rebuild the EA baseline with aligned stock reference inputs before tracing residual differences.
 - **Native DXT5 terrain atlas parity.** The narrow fixture matches all 21,824 blocks and all four linked files. The three broader fixtures match 81,294 of 87,296 blocks, leaving 6,002. Continue on EA's RGB565 candidate ordering and fractional alpha partition selection. Keep the encoder native-only.
@@ -11,6 +12,8 @@
 - **One-frame audio reference.** EA varies some sidecar bytes across fresh processes for identical one-frame inputs. Rust matches the observed stable bytes and produces repeatable output. A fixed EA reference is unavailable for the varying bytes.
 
 ## Checkpoints
+
+- Checkpoint 552 — Compared the Reborn manifests by typed asset ID. EA has 5,967 entries and Rust has 5,871, with 98 EA-only entries and two Rust-only command-set IDs. A total of 185 shared AudioFile entries are each eight payload bytes and four relocation bytes smaller in Rust. The local stock catalog contains 54 EA-only WorldBuilder GameObjects, 993 WorldBuilder entries shared by both builds, and all 34 EA-only locomotors in the static stream. The attachment comparison identifies the affected records. Their selection and serialization causes await source inputs.
 
 - Checkpoint 551 — Fixed W3D animation mode estimates, quaternion reduction and adaptive-delta rounding. Added native DXT3 for mixed binary alpha and explicit DXT3 TGA input. The installed release matched all four linked stream files for the 74-channel GenEvo scaffold animation, `sgr_clouds` with all 174,765 DXT3 blocks, and a six-texture alpha control set. Formatting, strict Clippy and the full Windows x64 test suite passed. Installed and verified the SDK and project-root executables. Next task is the full GenEvo rebuild and manifest comparison.
 
