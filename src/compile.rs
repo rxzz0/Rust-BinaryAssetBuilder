@@ -2018,9 +2018,17 @@ impl XmlHashEncoding {
                     format!("{} must contain windows-1252 or utf-8", settings.display())
                 })
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Windows1252),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::platform_default()),
             Err(error) => Err(format!("{} ({error})", settings.display())),
         }
+    }
+
+    fn platform_default() -> Self {
+        #[cfg(windows)]
+        if windows_ansi_code_page() == 65001 {
+            return Self::Utf8;
+        }
+        Self::Windows1252
     }
 
     fn parse(value: &str) -> Option<Self> {
@@ -2032,6 +2040,19 @@ impl XmlHashEncoding {
             None
         }
     }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_ansi_code_page() -> u32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetACP"]
+        fn get_acp() -> u32;
+    }
+
+    // SAFETY: GetACP takes no arguments and returns the active code page by value.
+    unsafe { get_acp() }
 }
 
 fn hash_xml_with_encoding(
