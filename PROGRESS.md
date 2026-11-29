@@ -2,7 +2,7 @@
 
 ## Open work
 
-- **Forced campaign map parity.** Surge Havana builds after the inheritance fix. Its output has all 1,903 asset IDs from the bundled EA map, with ten differing asset payloads (terrain atlas, two textures, two weapons and five game objects). Three relocation lists, one reference list and source paths also differ. The Tesla Coil override's payload and manifest record match apart from its source path. See `target/map572/havana-stock-comparison.txt`. A fresh EA probe produced the same Tesla Coil chunks with different reference catalogs.
+- **Map build parity (deferred).** All 28 Surge maps compile with Force Build Maps, and map output is still short of byte-for-byte EA parity. Havana has all 1,903 bundled EA asset IDs, with ten differing asset payloads (terrain atlas, two textures, two weapons and five game objects). Three relocation lists, one reference list and source paths also differ. The Tesla Coil override's payload and manifest record match apart from its source path. See `target/map572/havana-stock-comparison.txt`. Resume the map audit later.
 
 - **Reborn stream parity.** The EA baseline is saved locally at `artifacts/reborn-parity/EAmod.manifest` with SHA-256 `E5946CAC65FC5770CE4CB05A200E611D6639BF0AB1C2AA5BE72E886F343F8D9D`. The new Rust manifest at `target/reborn571/Rustmod.manifest` confirms eight Allied campaign hashes restored. Request `AlliedCommandCenter.xml` with its includes for the remaining uninvestigated game object hash. Both compilers agree on the supplied `LogicCommandSet.xml` and `SovietSuperWeapon.xml`, whose outputs differ from the saved EA baseline. The supplied `Soviet.xml` selects the Rust-recorded Tesla Wall Hub path under `Structures_Campaign`, while the EA baseline records `Units_Campaign`. Verify complete linked streams after manifest parity.
 - **GenEvo stream parity.** The latest tester manifest has all 25,694 EA asset IDs, identical reference lists and import/relocation sizes. Its 236 differing positions reduce to two moved records: precompiled `Chi_11` (fixed in checkpoint 562, awaiting rebuild) and an ObjectCreationList record labeled as a W3DMesh by EA. A second EA label points to the wrong asset type, 148 instance hashes differ, and Rust's `AIMISSILEDEFENDER_DTSA` payload is four bytes larger. Get that animation's source W3X and the original EA manifest immediately after Step 6 to trace the two labels and retained stream checksum. Compare complete linked stream hashes after manifest parity.
@@ -16,6 +16,8 @@
 - **Native audio feature gaps.** The WAV compiler supports PCM and XAS, rejects sample-rate conversion, and does not encode EALAYER3 from WAV. Precompiled EALAYER3 assets can be merged.
 
 ## Checkpoints
+
+- Checkpoint 573 — Deferred map byte parity. Verified the current Mod Studio script runs a Step 6 fallback when both Merge Assets and Fix Assets are unchecked, so the GUI result is not a raw compiler snapshot. No compiler change.
 
 - Checkpoint 572 — Fixed forced map inheritance when an explicit removal names a choice member that is absent from the schema. Rust now applies the removal by module ID and preserves validation of additions. Verified Havana with EA and rebuilt all 28 Surge maps through the SDK forced-build path. All 462 Windows tests, formatting and strict Clippy passed. Installed and verified the SDK and project root release (SHA-256 `80C804C309F11B493909BFFC24C21B28C9023F654055AB4B9EA9BB96F6D0A0A9`). Five-hour usage was 95%.
 
