@@ -17,6 +17,8 @@
 
 ## Checkpoints
 
+- Checkpoint 578 — The refreshed raw GenEvo manifest matches every EA reference list, confirming all 175 WorldBuilder fixes on the full mod. The 128 instance hashes and two names still differ. Archived the new manifest and Armor.xml in `target/genevo578`. All 12 affected armor templates use define expressions. Exact EA reproduction awaits the mod's `GenEvo_GlobalDefines.xml` and any mod-local inputs it includes.
+
 - Checkpoint 577 — Step 6 retains the declared render type for stock WorldBuilder references while still recognizing the stock model. Fix Assets resolves those references to concrete types before adding dependencies. The paired EXSOVIETSHELL probe matched all four raw files, and the real stock archive test added five dependencies. All 462 Windows tests, formatting and strict Clippy passed. Installed and verified both release copies (SHA-256 `BDFD4310E6C3DD0E86A68822BF4892ADE69D731385B71CFB1A1A827CE177AE77`). Five-hour usage was 100%.
 
 - Checkpoint 576 — Archived both raw GenEvo Step 6 manifests and the field-level diff in `target/genevo576`. All 25,228 IDs, their order and their chunk sizes match. There are 128 instance hash differences, two name differences and 175 reference type substitutions across 136 GameObjects. The earlier file supplied as Rust is byte-identical to the new EA snapshot. Trace the GameObject reference type substitutions first. No compiler change.
