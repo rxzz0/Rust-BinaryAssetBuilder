@@ -17,6 +17,8 @@
 
 ## Checkpoints
 
+- Checkpoint 576 — Archived both raw GenEvo Step 6 manifests and the field-level diff in `target/genevo576`. All 25,228 IDs, their order and their chunk sizes match. There are 128 instance hash differences, two name differences and 175 reference type substitutions across 136 GameObjects. The earlier file supplied as Rust is byte-identical to the new EA snapshot. Trace the GameObject reference type substitutions first. No compiler change.
+
 - Checkpoint 575 — Added Save Raw Step 6 Manifest to the Mod Studio script. Verified compilation against the SDK assemblies and that both snapshot commands preserve the raw bytes when a later command rewrites the working manifest. Awaiting paired GenEvo snapshots. No compiler executable change.
 
 - Checkpoint 574 — Archived the new GenEvo manifest at `target/genevo574/Rustmod.manifest`. Compared it with the saved post-fix EA baseline. All 25,228 Rust IDs are shared. Of the 466 EA-only ART records, 462 exist in the local stock WorldBuilder catalog. Among shared records, 275 instance hashes, 136 reference lists and 11 payload sizes differ. The differed sizes are ten AudioFiles and `Texture:CBBuilding_Holes`. The animation's hash `186b394d` and all three chunk sizes match. No compiler change.
