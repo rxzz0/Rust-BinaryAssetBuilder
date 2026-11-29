@@ -216,11 +216,17 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                     let index = |i: usize| (y + i / 4) * mip_width + x + i % 4;
                     let block = if let Some(mip) = &mip {
                         let samples: [_; 16] = std::array::from_fn(|i| mip[index(i)]);
-                        let pixels = samples.map(|(pixel, _, _)| pixel);
+                        let rounded = samples.map(|(pixel, _, _)| pixel);
                         let colors = samples.map(|(_, rgb, _)| rgb.map(f64::from));
-                        let mut block = encode_terrain_bc3(&pixels, &colors);
+                        let mut block = encode_terrain_bc3(&rounded, &colors);
                         let alpha = samples.map(|(_, _, alpha)| alpha);
-                        fit_filtered_alpha(&alpha, &mut block);
+                        fit_filtered_alpha(&alpha, &mut block, |i| {
+                            if level == 1 {
+                                triangle_half_alpha(&pixels, width, height, x + i % 4, y + i / 4)
+                            } else {
+                                alpha[i]
+                            }
+                        });
                         if !bc3_fit::fit_alpha_extremes(&alpha, &mut block) {
                             bc3_fit::fit_wide_alpha(&alpha, &mut block);
                         }
@@ -330,6 +336,32 @@ fn triangle_mip<T>(
     output
 }
 
+fn triangle_half_alpha(pixels: &[Pixel], width: usize, height: usize, x: usize, y: usize) -> f64 {
+    fn filter(index: usize, extent: usize, sample: impl Fn(usize) -> f32) -> f32 {
+        const WEIGHTS: [f64; 4] = [1.0, 3.0, 3.0, 1.0];
+        let origin = 2 * index;
+        let first = origin.saturating_sub(1);
+        let skipped = usize::from(origin == 0);
+        let weights = &WEIGHTS[skipped..(skipped + extent - first).min(WEIGHTS.len())];
+        let divisor: f64 = weights.iter().sum();
+        weights
+            .iter()
+            .enumerate()
+            .fold(0.0, |sum, (offset, weight)| {
+                // Store each accumulated sample at single precision, with
+                // the multiplication and addition evaluated before rounding.
+                (f64::from(sample(first + offset)) * (weight / divisor) + f64::from(sum)) as f32
+            })
+    }
+
+    let alpha = filter(y, height, |row| {
+        filter(x, width, |column| {
+            f32::from(pixels[row * width + column][3]) / 255.0
+        })
+    });
+    f64::from(alpha) * 255.0
+}
+
 pub(super) fn encode_bc3(pixels: &[Pixel; 16]) -> [u8; 16] {
     if pixels[1..].iter().all(|pixel| *pixel == pixels[0]) {
         let mut block = [0; 16];
@@ -427,7 +459,11 @@ pub(super) fn encode_bc3(pixels: &[Pixel; 16]) -> [u8; 16] {
     block
 }
 
-fn fit_filtered_alpha(samples: &[f64; 16], block: &mut [u8; 16]) {
+fn fit_filtered_alpha(
+    samples: &[f64; 16],
+    block: &mut [u8; 16],
+    midpoint_sample: impl Fn(usize) -> f64,
+) {
     let high = samples.iter().copied().fold(0.0, f64::max);
     let low = samples.iter().copied().fold(255.0, f64::min);
     let span = high - low;
@@ -492,6 +528,13 @@ fn fit_filtered_alpha(samples: &[f64; 16], block: &mut [u8; 16]) {
             std::array::from_fn(|position| alpha_at(block[0], block[1], position as f64).round());
         let mut indices = 0;
         for (i, &sample) in samples.iter().enumerate() {
+            // The exact filter is enough except on a decoded ramp midpoint,
+            // where the original accumulation precision can change the index.
+            let sample = if sample.fract() == 0.5 {
+                midpoint_sample(i)
+            } else {
+                sample
+            };
             let position = (0..8)
                 .min_by(|&a, &b| {
                     (sample - palette[a])
@@ -679,7 +722,7 @@ mod tests {
         ];
         for (samples, expected) in cases {
             let mut block = encode_bc3(&samples.map(|alpha: f64| [0, 0, 0, alpha.round() as u8]));
-            fit_filtered_alpha(&samples, &mut block);
+            fit_filtered_alpha(&samples, &mut block, |i| samples[i]);
             assert_eq!(&block[..8], &expected);
         }
     }
