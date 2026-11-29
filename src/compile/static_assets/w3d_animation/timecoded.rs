@@ -92,7 +92,11 @@ fn interpolation_error(frames: &[Frame], kind: u32, vector_len: usize) -> f32 {
         start.values[..vector_len]
             .iter()
             .zip(end.values)
-            .map(|(&start, end)| (start + ratio * (end - start) - end).abs())
+            .map(|(&start, end)| {
+                let start = f64::from(start);
+                let end = f64::from(end);
+                (start + f64::from(ratio) * (end - start) - end).abs() as f32
+            })
             .fold(0.0, f32::max)
     }
 }

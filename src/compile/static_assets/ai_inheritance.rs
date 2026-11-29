@@ -232,7 +232,7 @@ impl Element {
         // original occurrence index until the derived declaration is validated.
         static DEFAULTS: OnceLock<Defaults> = OnceLock::new();
         let defaults = DEFAULTS.get_or_init(schema_defaults);
-        let add_defaults = |element: &mut Self| {
+        fn add_defaults(element: &mut Element, defaults: &Defaults) {
             if let Some((_, fields)) = defaults.iter().find(|(name, _)| *name == element.name) {
                 for (name, value) in fields {
                     if element.attribute(name).is_none() {
@@ -240,25 +240,22 @@ impl Element {
                     }
                 }
             }
-        };
-        add_defaults(self);
+            for child in &mut element.children {
+                add_defaults(child, defaults);
+            }
+        }
+        add_defaults(self, defaults);
         let mut ordinal = 0;
         for child in &mut self.children {
-            add_defaults(child);
             let reference = match child.name.as_str() {
                 "Side" => Some(&mut child.text),
-                "PowerChoice" => child
-                    .attributes
-                    .iter_mut()
-                    .find(|(name, _)| name == "PlayerPower")
-                    .map(|(_, value)| value),
+                "PowerChoice" => child.reference_attribute("PlayerPower"),
+                "OpeningMove" => child.reference_attribute("Name"),
+                IN_TROUBLE => child.reference_attribute("ObjectLostFilter"),
                 "StrategicState" | "BudgetState" | "BuildState" => Some(
-                    &mut child
-                        .attributes
-                        .iter_mut()
-                        .find(|(name, _)| name == "State")
-                        .ok_or_else(|| invalid(path, "missing AI state reference"))?
-                        .1,
+                    child
+                        .reference_attribute("State")
+                        .ok_or_else(|| invalid(path, "missing AI state reference"))?,
                 ),
                 _ => None,
             };
@@ -268,6 +265,13 @@ impl Element {
             }
         }
         Ok(())
+    }
+
+    fn reference_attribute(&mut self, key: &str) -> Option<&mut String> {
+        self.attributes
+            .iter_mut()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
     }
 
     fn write_xml(&self, xml: &mut String, root: bool) {
@@ -305,6 +309,8 @@ fn schema_defaults() -> Defaults {
         include_str!("../../../schemas/ra3/xsd/SkirmishAI/AssetTypeAIPersonalityDefinition.xsd");
     const BASE_CRITERIA: &str =
         include_str!("../../../schemas/ra3/xsd/SkirmishAI/AIBaseSelectionCriteria.xsd");
+    const STATE_SCHEMA: &str =
+        include_str!("../../../schemas/ra3/xsd/SkirmishAI/AssetTypeAIStateDefinition.xsd");
     const OBJECT_FILTER: &str = include_str!("../../../schemas/ra3/xsd/Includes/ObjectFilter.xsd");
     [
         (PERSONALITY, PERSONALITY, PERSONALITY_SCHEMA),
@@ -315,10 +321,17 @@ fn schema_defaults() -> Defaults {
             PERSONALITY_SCHEMA,
         ),
         ("PowerChoice", "AIPlayerPowerChoice", PERSONALITY_SCHEMA),
+        ("OpeningMove", "AIWeightedOpeningMove", PERSONALITY_SCHEMA),
         ("StrategicState", "AIStrategicState", PERSONALITY_SCHEMA),
         ("BudgetState", "AIBudgetState", PERSONALITY_SCHEMA),
         ("BuildState", "AIBuildState", PERSONALITY_SCHEMA),
         ("SpecificUnitCap", "AISpecificUnitCap", PERSONALITY_SCHEMA),
+        ("UnitModifier", "AIUnitBuilderModifier", PERSONALITY_SCHEMA),
+        (
+            "PathToTargetHeuristic",
+            "AIStatePathToTargetHeuristic",
+            STATE_SCHEMA,
+        ),
         (CRITERIA, "AIBaseSelectionCriteria", BASE_CRITERIA),
         (FILTER, "ObjectFilter", OBJECT_FILTER),
         (MICRO, MICRO, MICRO_SCHEMA),
