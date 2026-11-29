@@ -236,6 +236,7 @@ namespace EALABuild
 			modGUIData.Add(new GUIElementData("step4", "Build AptUI", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("step5", "Build Global Data", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("step6", "Build Static Data", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
+            modGUIData.Add(new GUIElementData("saveStep6Manifest", "Save Raw Step 6 Manifest", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
 			modGUIData.Add(new GUIElementData("step7", "Merge Assets", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("step8", "Fix Assets", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("compileMissingMapOverrides", "Build Maps", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
@@ -537,6 +538,20 @@ namespace EALABuild
             return currentGUIData.TryGetValue("useEaCompiler", out setting) && setting is bool && (bool)setting;
         }
 
+        private string SaveStep6ManifestCommand(string compiler)
+        {
+            object setting;
+            if (!currentGUIData.TryGetValue("saveStep6Manifest", out setting) || !(setting is bool) || !(bool)setting)
+                return "";
+
+            string directory = Path.Combine(BuiltModsPath, "Step6-Manifests");
+            string source = Path.Combine(BuiltModDataPath, "mod.manifest");
+            string snapshot = Path.Combine(directory, Mod + "-Step6-" + compiler + ".manifest");
+            return String.Format(
+                " && ((if not exist \"{0}\" mkdir \"{0}\") & (copy /Y \"{1}\" \"{2}\" >nul && echo Saved raw Step 6 manifest \"{2}\" || exit /b 1))",
+                directory, source, snapshot);
+        }
+
         private void ExecuteEaBuildStep(int stepId)
         {
             switch (stepId)
@@ -578,9 +593,12 @@ namespace EALABuild
 						+ " & (if exist \"{1}\\mod.relo\" (del \"{1}\\mod.relo\" /F /Q))"
 						+ " & (if exist \"{1}\\mod.version\" (del \"{1}\\mod.version\" /F /Q))"
 						+ " & (for %I in (\"{1}\\mod_*\") do (del \"%I\" /F /Q))"
-						+ " & (\"{2}\" \"{3}\" /od:\"{4}\" /iod:\"{4}\" /csc:false /ls:true /osh:false /pc:true /res:true /slowclean:true /ss:true /art:\".;.\\Mods\\{5}\\Art;.\\Mods;.\\Art\" /audio:\".;.\\Mods\\{5}\\Audio;.\\Mods;.\\Audio\" /data:\".;.\\Mods\\{5}\\Data;.\\Mods;.\\SageXml\")"
-						+ " & (if exist \"{1}\\mod.manifest\" (echo.>>\"{1}\\mod.version\"))",
+						+ " & (\"{2}\" \"{3}\" /od:\"{4}\" /iod:\"{4}\" /csc:false /ls:true /osh:false /pc:true /res:true /slowclean:true /ss:true /art:\".;.\\Mods\\{5}\\Art;.\\Mods;.\\Art\" /audio:\".;.\\Mods\\{5}\\Audio;.\\Mods;.\\Audio\" /data:\".;.\\Mods\\{5}\\Data;.\\Mods;.\\SageXml\")",
 						SDKDirectory, BuiltModDataPath, Path.Combine(SDKDirectory, @"tools\binaryassetbuilder.exe"), ModXml, BuiltModsPath, Mod);
+                    string snapshot = SaveStep6ManifestCommand("EA");
+                    if (snapshot.Length != 0)
+                        args.Arguments += snapshot + " || exit /b 1";
+                    args.Arguments += String.Format(" & (if exist \"{0}\\mod.manifest\" (echo.>>\"{0}\\mod.version\"))", BuiltModDataPath);
 
 					if (((bool)currentGUIData["step7"] == false) && ((bool)currentGUIData["step8"] == false)) {
 						args.Arguments = args.Arguments + String.Format(" & (\"{0}\" \"{1}\\mod.manifest\" /f)",
@@ -726,6 +744,7 @@ namespace EALABuild
 				    argsRustStatic.Arguments = String.Format(
 				        "/C (@echo off) & (\"{0}\" compile-static-sdk \"{1}\" --sdk-root \"{2}\" --output \"{3}\" --game-data \"{4}\" 2>&1)",
 				        rustStatic, ModXml, rustSdkRoot, BuiltModsPath, RA3DataDir);
+			    argsRustStatic.Arguments += SaveStep6ManifestCommand("Rust");
 				    if (!(bool)currentGUIData["step7"] && !(bool)currentGUIData["step8"])
 				    {
 				        argsRustStatic.Arguments += String.Format(" && (\"{0}\" fix-assets \"{1}\" --references \"{2}\" --allow-missing-references 2>&1)", rustStatic, Path.Combine(BuiltModDataPath, "mod.manifest"), BuiltModsPath);

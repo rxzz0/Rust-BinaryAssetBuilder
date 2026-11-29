@@ -17,6 +17,8 @@
 
 ## Checkpoints
 
+- Checkpoint 575 — Added Save Raw Step 6 Manifest to the Mod Studio script. Verified compilation against the SDK assemblies and that both snapshot commands preserve the raw bytes when a later command rewrites the working manifest. Awaiting paired GenEvo snapshots. No compiler executable change.
+
 - Checkpoint 574 — Archived the new GenEvo manifest at `target/genevo574/Rustmod.manifest`. Compared it with the saved post-fix EA baseline. All 25,228 Rust IDs are shared. Of the 466 EA-only ART records, 462 exist in the local stock WorldBuilder catalog. Among shared records, 275 instance hashes, 136 reference lists and 11 payload sizes differ. The differed sizes are ten AudioFiles and `Texture:CBBuilding_Holes`. The animation's hash `186b394d` and all three chunk sizes match. No compiler change.
 
 - Checkpoint 573 — Deferred map byte parity. Verified the current Mod Studio script runs a Step 6 fallback when both Merge Assets and Fix Assets are unchecked, so the GUI result is not a raw compiler snapshot. No compiler change.
