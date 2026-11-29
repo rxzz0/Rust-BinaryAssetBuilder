@@ -358,12 +358,17 @@ impl Parser<'_> {
                 .get(name)
                 .ok_or_else(|| format!("unknown define ${name}"))?;
             let value = &define.value;
-            return Ok(value
-                .trim()
-                .parse::<i32>()
-                .map(Value::Integer)
-                .or_else(|_| value.trim().parse::<f64>().map(Value::Float))
-                .unwrap_or_else(|_| Value::Text(value.to_string())));
+            let number = value.trim();
+            if let Ok(value) = number.parse::<i32>() {
+                return Ok(Value::Integer(value));
+            }
+            // EA reads a decimal define as a Single before evaluating it as a Double.
+            if let Ok(value) = number.parse::<f32>()
+                && value.is_finite()
+            {
+                return Ok(Value::Float(f64::from(value)));
+            }
+            return Ok(Value::Text(value.to_string()));
         }
         if let Some(quote) = self.take("'\"") {
             let (text, rest) = self
@@ -418,5 +423,28 @@ fn format_number(value: f64) -> String {
     } else {
         let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
         format!("{mantissa}E{exponent:+03}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_defines_round_at_single_precision_before_evaluation() {
+        let mut definitions = Definitions::new();
+        definitions.insert(
+            Rc::from("Probe"),
+            Definition {
+                source: Rc::from(Path::new("Probe.xml")),
+                value: Rc::from("0.1"),
+            },
+        );
+
+        assert_eq!(
+            evaluate("$Probe", &definitions).unwrap(),
+            "0.100000001490116"
+        );
+        assert_eq!(evaluate("0.1", &definitions).unwrap(), "0.1");
     }
 }
