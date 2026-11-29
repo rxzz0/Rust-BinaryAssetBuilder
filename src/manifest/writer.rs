@@ -1,26 +1,33 @@
 use super::{ASSET_ID_SIZE, AssetId, ByteOrder, HEADER_SIZE, Manifest, ManifestError, entry_size};
 use std::collections::HashMap;
 
+#[derive(Clone, Copy)]
+enum NameDeduplication {
+    Exact,
+    None,
+    EaHash,
+}
+
 impl Manifest<'_> {
     /// Encodes the manifest, preserving asset and referenced stream order.
     pub fn encode(&self) -> Result<Vec<u8>, ManifestError> {
-        self.encode_tables(true, &[])
+        self.encode_tables(NameDeduplication::Exact, &[])
     }
 
     pub(crate) fn encode_resolver_assets(&self) -> Result<Vec<u8>, ManifestError> {
-        self.encode_tables(false, &[])
+        self.encode_tables(NameDeduplication::None, &[])
     }
 
     pub(crate) fn encode_with_weak_references(
         &self,
         weak_references: &[Vec<AssetId>],
     ) -> Result<Vec<u8>, ManifestError> {
-        self.encode_tables(true, weak_references)
+        self.encode_tables(NameDeduplication::EaHash, weak_references)
     }
 
     fn encode_tables(
         &self,
-        deduplicate: bool,
+        deduplicate: NameDeduplication,
         weak_references: &[Vec<AssetId>],
     ) -> Result<Vec<u8>, ManifestError> {
         entry_size(self.version)?;
@@ -231,7 +238,13 @@ impl Manifest<'_> {
 #[derive(Default)]
 struct NameBuffer<'a> {
     bytes: Vec<u8>,
-    offsets: HashMap<&'a [u8], u32>,
+    offsets: HashMap<NameKey<'a>, u32>,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum NameKey<'a> {
+    Exact(&'a [u8]),
+    EaHash(i32),
 }
 
 impl<'a> NameBuffer<'a> {
@@ -239,21 +252,43 @@ impl<'a> NameBuffer<'a> {
         &mut self,
         name: &'a [u8],
         field: &'static str,
-        deduplicate: bool,
+        deduplicate: NameDeduplication,
     ) -> Result<u32, ManifestError> {
-        if !deduplicate {
-            let offset = entry_field(self.bytes.len(), field)?;
-            push_name(&mut self.bytes, name, field)?;
-            return Ok(offset);
-        }
-        if let Some(&offset) = self.offsets.get(name) {
-            return Ok(offset);
+        let key = match deduplicate {
+            NameDeduplication::Exact => Some(NameKey::Exact(name)),
+            NameDeduplication::None => None,
+            NameDeduplication::EaHash => Some(
+                std::str::from_utf8(name).map_or(NameKey::Exact(name), |text| {
+                    NameKey::EaHash(ea_name_hash(text))
+                }),
+            ),
+        };
+        if let Some(offset) = key.as_ref().and_then(|key| self.offsets.get(key)) {
+            return Ok(*offset);
         }
         let offset = entry_field(self.bytes.len(), field)?;
         push_name(&mut self.bytes, name, field)?;
-        self.offsets.insert(name, offset);
+        if let Some(key) = key {
+            self.offsets.insert(key, offset);
+        }
         Ok(offset)
     }
+}
+
+// EA's NameBuffer keys on the legacy Windows .NET string hash. The first
+// string owns its offset even if a different string hashes to the same value.
+fn ea_name_hash(name: &str) -> i32 {
+    let mut hashes = [(5381 << 16) + 5381; 2];
+    let mut units = name.encode_utf16();
+    let mut index = 0;
+    while let Some(low) = units.next() {
+        let high = units.next().unwrap_or_default();
+        let word = i32::from(low) | (i32::from(high) << 16);
+        let hash: i32 = hashes[index];
+        hashes[index] = hash.wrapping_mul(33).wrapping_add(hash >> 27) ^ word;
+        index ^= 1;
+    }
+    hashes[0].wrapping_add(hashes[1].wrapping_mul(1_566_083_941))
 }
 
 fn push_name(output: &mut Vec<u8>, name: &[u8], field: &'static str) -> Result<(), ManifestError> {
@@ -273,4 +308,22 @@ fn entry_field(value: usize, field: &'static str) -> Result<u32, ManifestError> 
 
 fn header_field(value: usize, field: &'static str) -> Result<u32, ManifestError> {
     u32::try_from(value).map_err(|_| ManifestError::Invalid(field))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ea_name_buffer_reuses_the_first_offset_for_colliding_names() {
+        let first = b"ArmorTemplate:ParityvQaAwRjO";
+        let second = b"ArmorTemplate:ParityguVqeMFa";
+        let mut buffer = NameBuffer::default();
+        let add = |buffer: &mut NameBuffer<'_>, name: &'static [u8]| {
+            buffer.add(name, "asset name", NameDeduplication::EaHash)
+        };
+        assert_eq!(add(&mut buffer, first).unwrap(), 0);
+        assert_eq!(add(&mut buffer, second).unwrap(), 0);
+        assert_eq!(buffer.bytes, [first.as_slice(), &[0]].concat());
+    }
 }
