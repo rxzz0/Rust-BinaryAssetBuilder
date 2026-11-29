@@ -547,10 +547,78 @@ namespace EALABuild
             string directory = Path.Combine(BuiltModsPath, "Step6-Manifests");
             string source = Path.Combine(BuiltModDataPath, "mod.manifest");
             string snapshot = Path.Combine(directory, Mod + "-Step6-" + compiler + ".manifest");
+            string report = Path.ChangeExtension(snapshot, ".fingerprints.tsv");
+            string reportScript = Path.ChangeExtension(snapshot, ".fingerprints.ps1");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(reportScript, Step6FingerprintScript);
             return String.Format(
-                " && ((if not exist \"{0}\" mkdir \"{0}\") & (copy /Y \"{1}\" \"{2}\" >nul && echo Saved raw Step 6 manifest \"{2}\" || exit /b 1))",
-                directory, source, snapshot);
+                " && (powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"{0}\" \"{1}\" \"{2}\""
+                + " && copy /Y \"{1}\" \"{3}\" >nul && echo Saved raw Step 6 results in \"{4}\" || exit /b 1)",
+                reportScript, source, report, snapshot, directory);
         }
+
+        private const string Step6FingerprintScript = @"param([string]$Manifest, [string]$Report)
+$ErrorActionPreference = 'Stop'
+$readers = @()
+$writer = $null
+$hash = $null
+$pending = $Report + '.tmp'
+try {
+    foreach ($extension in @('manifest', 'bin', 'imp', 'relo')) {
+        $path = [IO.Path]::ChangeExtension($Manifest, $extension)
+        $readers += [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+    }
+    $index = $readers[0]
+    if ($index.ReadUInt32() -ne 0x00060100) { throw 'Expected a linked little-endian version 6 manifest.' }
+    $checksum = $index.ReadUInt32()
+    foreach ($reader in $readers[1..3]) {
+        if ($reader.ReadUInt32() -ne $checksum) { throw 'Linked file checksum differs from the manifest.' }
+    }
+    $null = $index.ReadUInt32()
+    $count = $index.ReadUInt32()
+    if (48L + 48L * $count -gt $index.BaseStream.Length) { throw 'Truncated manifest asset table.' }
+    $index.BaseStream.Position = 48
+    $writer = [IO.StreamWriter]::new($pending, $false, [Text.Encoding]::ASCII)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    $tab = [string][char]9
+    $writer.WriteLine((@('TypeId', 'InstanceId', 'InstanceHash', 'BinSize', 'BinSHA256',
+        'ImpSize', 'ImpSHA256', 'ReloSize', 'ReloSHA256') -join $tab))
+    for ($i = 0; $i -lt $count; $i++) {
+        $type = $index.ReadUInt32()
+        $id = $index.ReadUInt32()
+        $null = $index.ReadUInt32()
+        $instanceHash = $index.ReadUInt32()
+        $index.BaseStream.Position += 16
+        $bin = $index.ReadUInt32()
+        $relo = $index.ReadUInt32()
+        $imp = $index.ReadUInt32()
+        $null = $index.ReadUInt32()
+        $fields = @('{0:x8}' -f $type; '{0:x8}' -f $id; '{0:x8}' -f $instanceHash)
+        $sizes = @($bin, $imp, $relo)
+        for ($j = 0; $j -lt 3; $j++) {
+            $reader = $readers[$j + 1]
+            $size = $sizes[$j]
+            if ($size -gt ($reader.BaseStream.Length - $reader.BaseStream.Position)) {
+                throw 'Truncated linked asset chunk.'
+            }
+            $buffer = $reader.ReadBytes($size)
+            $fields += $size
+            $fields += [BitConverter]::ToString($hash.ComputeHash($buffer)).Replace('-', '').ToLowerInvariant()
+        }
+        $writer.WriteLine(($fields -join $tab))
+    }
+    foreach ($reader in $readers[1..3]) {
+        if ($reader.BaseStream.Position -ne $reader.BaseStream.Length) { throw 'Unexpected trailing linked data.' }
+    }
+    $writer.Dispose()
+    Move-Item -LiteralPath $pending -Destination $Report -Force
+} finally {
+    if ($null -ne $writer) { $writer.Dispose() }
+    if ($null -ne $hash) { $hash.Dispose() }
+    foreach ($reader in $readers) { $reader.Dispose() }
+    if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+}
+";
 
         private void ExecuteEaBuildStep(int stepId)
         {

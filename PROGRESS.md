@@ -17,6 +17,8 @@
 
 ## Checkpoints
 
+- Checkpoint 580 — Mod Studio's Save Raw Step 6 Manifest option now also emits a TSV with asset IDs, chunk lengths and SHA-256 fingerprints. Reports omit source paths, asset names and raw content. Verified both capture commands with EA and Rust outputs, independently checked hashes, and tested changed and truncated chunks. No compiler executable change.
+
 - Checkpoint 579 — Rebuilt the supplied Reborn AlliedCommandCenter.xml in EA and Rust with SDK includes. Both produce hash `ea6db02b` and identical payload, import and relocation chunks. The latest saved Rust manifest has the same hash. The saved EA full build records `32e2666b`. Request a fresh raw EA Step 6 manifest from the same Reborn checkout before changing this asset's encoder. No compiler change.
 
 - Checkpoint 578 — The refreshed raw GenEvo manifest matches every EA reference list, confirming all 175 WorldBuilder fixes on the full mod. The 128 instance hashes and two names still differ. Archived the new manifest and Armor.xml in `target/genevo578`. All 12 affected armor templates use define expressions. Exact EA reproduction awaits the mod's `GenEvo_GlobalDefines.xml` and any mod-local inputs it includes.
