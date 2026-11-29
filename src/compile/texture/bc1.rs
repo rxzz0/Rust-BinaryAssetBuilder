@@ -7,6 +7,13 @@ type Endpoint = [u16; 3];
 const WEIGHTS: Color = [0.3086_f32 as f64, 0.6094_f32 as f64, 0.082_f32 as f64];
 const MAX_CODE: Endpoint = [31, 63, 31];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Dxt1,
+    Dxt1ThreeColor,
+    Dxt3,
+}
+
 #[derive(Clone, Copy)]
 struct Candidate {
     endpoints: [Endpoint; 2],
@@ -83,9 +90,9 @@ pub(super) fn append_levels(
     width: usize,
     height: usize,
     levels: u32,
-    explicit_alpha: bool,
+    mode: Mode,
 ) -> Result<(), &'static str> {
-    let block_size = if explicit_alpha { 16 } else { 8 };
+    let block_size = if mode == Mode::Dxt3 { 16 } else { 8 };
     let size: usize = (0..levels)
         .map(|level| {
             (width >> level).max(1).div_ceil(4) * (height >> level).max(1).div_ceil(4) * block_size
@@ -94,7 +101,7 @@ pub(super) fn append_levels(
     dds.try_reserve_exact(size)
         .map_err(|_| "compressed DDS is too large")?;
 
-    append_image(dds, width, height, explicit_alpha, |index| {
+    append_image(dds, width, height, mode, |index| {
         pixels[index].map(|channel| f32::from(channel) / 255.0)
     });
     let mut mip = Vec::new();
@@ -107,9 +114,7 @@ pub(super) fn append_levels(
         resize::filter_mip(pixels, width, height, mip_width, mip_height, |pixel| {
             mip.push(pixel)
         });
-        append_image(dds, mip_width, mip_height, explicit_alpha, |index| {
-            mip[index]
-        });
+        append_image(dds, mip_width, mip_height, mode, |index| mip[index]);
     }
     Ok(())
 }
@@ -118,7 +123,7 @@ fn append_image(
     dds: &mut Vec<u8>,
     width: usize,
     height: usize,
-    explicit_alpha: bool,
+    mode: Mode,
     pixel: impl Fn(usize) -> [f32; 4],
 ) {
     for y in (0..height).step_by(4) {
@@ -135,7 +140,7 @@ fn append_image(
                     alpha[index] = (opacity * 15.0).round() as u8;
                 }
             }
-            if explicit_alpha {
+            if mode == Mode::Dxt3 {
                 let mut nibbles = 0u64;
                 for row in 0..4 {
                     for column in 0..4 {
@@ -146,7 +151,7 @@ fn append_image(
                 }
                 dds.extend_from_slice(&nibbles.to_le_bytes());
             }
-            let encoded = encode(&rgb[..block_width * block_height], explicit_alpha);
+            let encoded = encode(&rgb[..block_width * block_height], mode);
             dds.extend_from_slice(&encoded.pack(block_width, block_height));
         }
     }
@@ -191,7 +196,8 @@ fn nearest(color: Color, palette: &[Color]) -> (usize, f64) {
     best
 }
 
-fn encode(rgb: &[Color], explicit_alpha: bool) -> Candidate {
+fn encode(rgb: &[Color], mode: Mode) -> Candidate {
+    let explicit_alpha = mode == Mode::Dxt3;
     let mut point = [[0.0; 3]; 16];
     let mut frequency = [0.0; 16];
     let mut members = [0; 16];
@@ -211,15 +217,15 @@ fn encode(rgb: &[Color], explicit_alpha: bool) -> Candidate {
     }
     let points = &point[..count];
     let frequency = &frequency[..count];
-    let [slow_four, slow_three] = if count == 1 {
-        let bytes = rgb[0].map(|value| (value * 255.0).round() as u8);
-        if bytes[0] == bytes[1] && bytes[1] == bytes[2] {
-            [gray_candidates(explicit_alpha)[usize::from(bytes[0])]; 2]
+    let slow = |colors| {
+        if count == 1 {
+            let bytes = rgb[0].map(|value| (value * 255.0).round() as u8);
+            if bytes[0] == bytes[1] && bytes[1] == bytes[2] {
+                gray_candidates(explicit_alpha)[usize::from(bytes[0])]
+            } else {
+                solid(rgb[0], colors, explicit_alpha && colors == 4)
+            }
         } else {
-            [solid(rgb[0], 4, explicit_alpha), solid(rgb[0], 3, false)]
-        }
-    } else {
-        [4, 3].map(|colors| {
             let fit = fit_colors(points, frequency, colors);
             let mut encoded = quantize_fit(
                 fit,
@@ -233,11 +239,28 @@ fn encode(rgb: &[Color], explicit_alpha: bool) -> Candidate {
                 *dest = unique[item];
             }
             encoded
-        })
+        }
     };
-    let mut best = slow_four;
+    if mode == Mode::Dxt1ThreeColor {
+        let mut best = slow(3);
+        let quick = fast(rgb, 3);
+        if color_error(quick, points, frequency) < color_error(best, points, frequency) {
+            best = quick;
+        }
+        if best.colors == 3 {
+            // The three-color DXT1 path can select the transparent black entry.
+            let palette = best.palette(false);
+            for (selector, &item) in best.selectors.iter_mut().zip(&members[..rgb.len()]) {
+                if nearest(points[item], &palette).0 == 3 {
+                    *selector = 3;
+                }
+            }
+        }
+        return best;
+    }
+    let mut best = slow(4);
     let mut error = color_error(best, points, frequency);
-    for candidate in [slow_three, fast(rgb, 3), fast(rgb, 4)] {
+    for candidate in [slow(3), fast(rgb, 3), fast(rgb, 4)] {
         if explicit_alpha && candidate.colors == 3 {
             continue;
         }

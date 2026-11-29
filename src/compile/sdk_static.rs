@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// Compiles a static XML stream from SDK sources using the native compiler.
 pub fn compile_sdk_static(input: &Path, sdk_root: &Path, output: &Path) -> io::Result<()> {
-    compile_sdk_static_impl(input, sdk_root, output, false)
+    compile_sdk_static_with_options(input, sdk_root, output, SdkStaticOptions::default())
 }
 
 /// Compiles a static stream and EA-compatible linked string-hash tables.
@@ -24,15 +24,34 @@ pub fn compile_sdk_static_with_string_hashes(
     sdk_root: &Path,
     output: &Path,
 ) -> io::Result<()> {
-    compile_sdk_static_impl(input, sdk_root, output, true)
+    compile_sdk_static_with_options(
+        input,
+        sdk_root,
+        output,
+        SdkStaticOptions {
+            string_hashes: true,
+            ..SdkStaticOptions::default()
+        },
+    )
 }
 
-fn compile_sdk_static_impl(
+#[derive(Clone, Copy, Default)]
+pub struct SdkStaticOptions {
+    pub string_hashes: bool,
+    pub dxt1_three_color: bool,
+}
+
+/// Compiles a static SDK stream with the selected build options.
+pub fn compile_sdk_static_with_options(
     input: &Path,
     sdk_root: &Path,
     output: &Path,
-    string_hashes: bool,
+    options: SdkStaticOptions,
 ) -> io::Result<()> {
+    let SdkStaticOptions {
+        string_hashes,
+        dxt1_three_color,
+    } = options;
     let (input, relative, redirected_sdk) = sdk_input(input, sdk_root, None)?;
     let relative_directory = relative.parent().unwrap();
     let directory = output.join(relative_directory);
@@ -59,6 +78,7 @@ fn compile_sdk_static_impl(
                 exports: HashMap::new(),
                 streams: Vec::new(),
                 string_hashes: string_hashes.then(StringHashes::default),
+                dxt1_three_color,
             };
             println!("Compiling XML with Rust {}", input.display());
             let (main, _) = compile_with_source_references(
@@ -116,6 +136,7 @@ pub(super) struct SourceReferences {
     exports: HashMap<PathBuf, HashSet<AssetId>>,
     streams: Vec<(PathBuf, CompiledStream)>,
     pub(super) string_hashes: Option<StringHashes>,
+    pub(super) dxt1_three_color: bool,
 }
 
 impl SourceReferences {

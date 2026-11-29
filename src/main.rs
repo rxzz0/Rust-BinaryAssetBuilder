@@ -2,9 +2,9 @@
 
 use binary_asset_builder::big::{stage_big, stage_misc_big};
 use binary_asset_builder::compile::{
-    CompiledStream, compile_apt_ui, compile_apt_ui_directory, compile_map, compile_sdk_global,
-    compile_sdk_map_overrides, compile_sdk_static, compile_sdk_static_with_string_hashes,
-    compile_static, merge_assets, sdk_coverage, verify_ea_batch, write_compiled_stream,
+    CompiledStream, SdkStaticOptions, compile_apt_ui, compile_apt_ui_directory, compile_map,
+    compile_sdk_global, compile_sdk_map_overrides, compile_sdk_static_with_options, compile_static,
+    merge_assets, sdk_coverage, verify_ea_batch, write_compiled_stream,
 };
 use binary_asset_builder::fix_assets::{fix_assets, fix_assets_allow_missing, fix_assets_sdk};
 use binary_asset_builder::linked_stream::{
@@ -26,7 +26,7 @@ Usage
   binary-asset-builder compile-static <file.xml> --data-root <directory> --references <directory> --output <new-directory>
   binary-asset-builder compile-map <file.xml> --data-root <directory> --references <directory> --output <new-directory>
   binary-asset-builder compile-maps-sdk <maps-directory> --sdk-root <directory> --references <builtmods-directory> --output <maps-directory> [--game-data <directory>] [--skip-precompiled]
-  binary-asset-builder compile-static-sdk <file.xml> --sdk-root <directory> --output <builtmods-directory> [--game-data <directory>] [--string-hashes]
+  binary-asset-builder compile-static-sdk <file.xml> --sdk-root <directory> --output <builtmods-directory> [--game-data <directory>] [--string-hashes] [--dxt1-three-color]
   binary-asset-builder compile-global-sdk <additionalmaps-directory> --sdk-root <directory> --output <builtmods-directory> [--game-data <directory>]
   binary-asset-builder merge-assets <file.manifest> --assets <directory>
   binary-asset-builder fix-assets <mod.manifest> --references <builtmods-directory> [--game-data <directory>] [--allow-missing-references]
@@ -191,31 +191,32 @@ fn main() -> ExitCode {
             let input = Path::new(input);
             let sdk = Path::new(sdk);
             let output = Path::new(output);
-            let (game_data, string_hashes) = match options {
-                [] => (None, false),
-                [flag, path] if flag == "--game-data" => (Some(path), false),
-                [flag] if command == "compile-static-sdk" && flag == "--string-hashes" => {
-                    (None, true)
+            let static_stream = command == "compile-static-sdk";
+            let mut static_options = SdkStaticOptions::default();
+            let mut game_data = None;
+            let mut options = options;
+            while let Some((flag, rest)) = options.split_first() {
+                options = rest;
+                match flag.to_str() {
+                    Some("--game-data") if game_data.is_none() && !options.is_empty() => {
+                        let (path, rest) = options.split_first().unwrap();
+                        game_data = Some(path);
+                        options = rest;
+                    }
+                    Some("--string-hashes") if static_stream && !static_options.string_hashes => {
+                        static_options.string_hashes = true;
+                    }
+                    Some("--dxt1-three-color")
+                        if static_stream && !static_options.dxt1_three_color =>
+                    {
+                        static_options.dxt1_three_color = true;
+                    }
+                    _ => {
+                        eprintln!("{USAGE}");
+                        return ExitCode::FAILURE;
+                    }
                 }
-                [a, path, b]
-                    if command == "compile-static-sdk"
-                        && a == "--game-data"
-                        && b == "--string-hashes" =>
-                {
-                    (Some(path), true)
-                }
-                [b, a, path]
-                    if command == "compile-static-sdk"
-                        && a == "--game-data"
-                        && b == "--string-hashes" =>
-                {
-                    (Some(path), true)
-                }
-                _ => {
-                    eprintln!("{USAGE}");
-                    return ExitCode::FAILURE;
-                }
-            };
+            }
             if let Some(game_data) = game_data {
                 match prepare_references(output, Path::new(game_data)) {
                     Ok(0) => {}
@@ -225,12 +226,10 @@ fn main() -> ExitCode {
                     Err(error) => return diagnostic(Err(error)),
                 }
             }
-            let result = if command == "compile-global-sdk" {
-                compile_sdk_global(input, sdk, output)
-            } else if string_hashes {
-                compile_sdk_static_with_string_hashes(input, sdk, output)
+            let result = if static_stream {
+                compile_sdk_static_with_options(input, sdk, output, static_options)
             } else {
-                compile_sdk_static(input, sdk, output)
+                compile_sdk_global(input, sdk, output)
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,

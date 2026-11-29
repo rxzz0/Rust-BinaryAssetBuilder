@@ -72,7 +72,12 @@ impl Compiler<'_> {
                     format!("TGA conversion for {kind} is unsupported"),
                 ));
             }
-            bytes = compile_tga(&bytes, mipmaps, format).map_err(|error| invalid(&input, error))?;
+            let dxt1_three_color = self
+                .source_references
+                .as_deref()
+                .is_some_and(|references| references.dxt1_three_color);
+            bytes = compile_tga(&bytes, mipmaps, format, dxt1_three_color)
+                .map_err(|error| invalid(&input, error))?;
         }
         // EA applies conversion settings to source images and passes through prebuilt DDS data.
         validate_dds(&bytes).map_err(|error| invalid(&input, error))?;
@@ -310,7 +315,12 @@ fn decode_tga_rle(
     Ok(pixels)
 }
 
-fn compile_tga(bytes: &[u8], mipmaps: bool, format: &str) -> Result<Vec<u8>, &'static str> {
+fn compile_tga(
+    bytes: &[u8],
+    mipmaps: bool,
+    format: &str,
+    dxt1_three_color: bool,
+) -> Result<Vec<u8>, &'static str> {
     let mut decoded = tga_to_dds(bytes)?;
     let (mut width, mut height) = (
         u32::from_le_bytes(decoded[16..20].try_into().unwrap()) as usize,
@@ -373,13 +383,18 @@ fn compile_tga(bytes: &[u8], mipmaps: bool, format: &str) -> Result<Vec<u8>, &'s
         word(index, 0);
     }
 
+    let mode = match (explicit_alpha, dxt1_three_color) {
+        (true, _) => bc1::Mode::Dxt3,
+        (false, true) => bc1::Mode::Dxt1ThreeColor,
+        (false, false) => bc1::Mode::Dxt1,
+    };
     bc1::append_levels(
         &mut dds,
         pixels.as_chunks::<4>().0,
         width,
         height,
         levels,
-        explicit_alpha,
+        mode,
     )?;
     Ok(dds)
 }
@@ -440,11 +455,11 @@ mod tests {
             6, 12, 8, 49, 12, 12, 23, 68, 8, 20, 8, 59, 14, 19, 23, 78, 13, 43, 8, 89, 19, 42, 23,
             108, 15, 50, 8, 99, 21, 50, 23, 118,
         ];
-        let dds = compile_tga(&tga, false, "A8R8G8B8").unwrap();
+        let dds = compile_tga(&tga, false, "A8R8G8B8", false).unwrap();
         assert_eq!(&dds[12..24], &[4, 0, 0, 0, 2, 0, 0, 0, 32, 0, 0, 0]);
         assert_eq!(&dds[128..], &expected);
 
-        let mipped = compile_tga(&tga, true, "A8R8G8B8").unwrap();
+        let mipped = compile_tga(&tga, true, "A8R8G8B8", false).unwrap();
         validate_dds(&mipped).unwrap();
         assert_eq!(&mipped[8..12], &0xa1007u32.to_le_bytes());
         assert_eq!(&mipped[28..32], &3u32.to_le_bytes());
@@ -458,7 +473,7 @@ mod tests {
         tga[12] = 1;
         tga[14] = 1;
         tga.truncate(22);
-        let single = compile_tga(&tga, true, "A8R8G8B8").unwrap();
+        let single = compile_tga(&tga, true, "A8R8G8B8", false).unwrap();
         validate_dds(&single).unwrap();
         assert_eq!(&single[8..12], &0xa1007u32.to_le_bytes());
         assert_eq!(&single[28..32], &1u32.to_le_bytes());
@@ -480,7 +495,7 @@ mod tests {
             36, 121, 255, 142, 248, 109, 255, 67, 242, 124, 255, 242, 208, 97, 255, 48, 49, 220,
             255, 181, 216, 210, 255,
         ]);
-        let dds = compile_tga(&tga, true, "DXT1").unwrap();
+        let dds = compile_tga(&tga, true, "DXT1", false).unwrap();
         validate_dds(&dds).unwrap();
         assert_eq!(&dds[12..24], &[8, 0, 0, 0, 4, 0, 0, 0, 16, 0, 0, 0]);
         assert_eq!(&dds[28..32], &4u32.to_le_bytes());
@@ -491,6 +506,33 @@ mod tests {
                 78, 130, 255, 87, 171, 2, 110, 109, 14, 147, 85, 170, 170, 170, 78, 139, 46, 132,
                 170, 171, 171, 171,
             ]
+        );
+    }
+
+    #[test]
+    fn dxt1_three_color_can_select_black_for_opaque_pixels() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        let row = [
+            1, 2, 4, 255, 20, 23, 21, 255, 96, 100, 97, 255, 137, 139, 138, 255,
+        ];
+        for _ in 0..4 {
+            tga.extend(row);
+        }
+
+        let three_color = compile_tga(&tga, false, "DXT1", true).unwrap();
+        let default = compile_tga(&tga, false, "DXT1", false).unwrap();
+        assert_eq!(
+            &three_color[128..],
+            &[0x82, 0x10, 0xb2, 0x94, 0x63, 0x63, 0x63, 0x63]
+        );
+        assert_eq!(
+            &default[128..],
+            &[0x71, 0x8c, 0x61, 0x10, 0x25, 0x25, 0x25, 0x25]
         );
     }
 
@@ -530,7 +572,7 @@ mod tests {
         tga[17] = 0x28;
         tga.extend([0, 0, 255, 255].repeat(16));
 
-        let dxt1 = compile_tga(&tga, true, "DXT1").unwrap();
+        let dxt1 = compile_tga(&tga, true, "DXT1", false).unwrap();
         validate_dds(&dxt1).unwrap();
         assert_eq!(&dxt1[84..88], b"DXT1");
         assert_eq!(dxt1[28], 3);
@@ -544,7 +586,7 @@ mod tests {
         );
 
         tga[21] = 127;
-        let rgba = compile_tga(&tga, false, "A8R8G8B8").unwrap();
+        let rgba = compile_tga(&tga, false, "A8R8G8B8", false).unwrap();
         validate_dds(&rgba).unwrap();
         assert_eq!(rgba.len(), 128 + 16 * 4);
         assert_eq!(&rgba[128..132], &[0, 0, 255, 127]);

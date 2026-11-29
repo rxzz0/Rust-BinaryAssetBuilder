@@ -47,7 +47,8 @@ pub use coverage::{sdk_coverage, verify_ea_batch};
 pub use merge_assets::merge_assets;
 pub use sdk_maps::{compile_sdk_map_overrides, compile_sdk_maps};
 pub use sdk_static::{
-    compile_sdk_global, compile_sdk_static, compile_sdk_static_with_string_hashes,
+    SdkStaticOptions, compile_sdk_global, compile_sdk_static, compile_sdk_static_with_options,
+    compile_sdk_static_with_string_hashes,
 };
 
 const SAGE_NS: &str = "uri:ea.com:eala:asset";

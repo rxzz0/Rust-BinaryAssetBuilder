@@ -236,6 +236,7 @@ namespace EALABuild
 			modGUIData.Add(new GUIElementData("step4", "Build AptUI", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("step5", "Build Global Data", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("step6", "Build Static Data", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
+            modGUIData.Add(new GUIElementData("dxt1ThreeColor", "Use EA three-color DXT1 (Rust)", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("saveStep6Manifest", "Save Raw Step 6 Manifest", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
 			modGUIData.Add(new GUIElementData("step7", "Merge Assets", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("step8", "Fix Assets", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
@@ -809,9 +810,12 @@ try {
 				        break;
 				    }
 				    string rustSdkRoot = Path.Combine(SDKDirectory, ".");
+				    object dxt1ThreeColor;
+				    string dxt1Option = currentGUIData.TryGetValue("dxt1ThreeColor", out dxt1ThreeColor)
+				        && dxt1ThreeColor is bool && (bool)dxt1ThreeColor ? " --dxt1-three-color" : "";
 				    argsRustStatic.Arguments = String.Format(
-				        "/C (@echo off) & (\"{0}\" compile-static-sdk \"{1}\" --sdk-root \"{2}\" --output \"{3}\" --game-data \"{4}\" 2>&1)",
-				        rustStatic, ModXml, rustSdkRoot, BuiltModsPath, RA3DataDir);
+				        "/C (@echo off) & (\"{0}\" compile-static-sdk \"{1}\" --sdk-root \"{2}\" --output \"{3}\" --game-data \"{4}\"{5} 2>&1)",
+				        rustStatic, ModXml, rustSdkRoot, BuiltModsPath, RA3DataDir, dxt1Option);
 			    argsRustStatic.Arguments += SaveStep6ManifestCommand("Rust");
 				    if (!(bool)currentGUIData["step7"] && !(bool)currentGUIData["step8"])
 				    {
