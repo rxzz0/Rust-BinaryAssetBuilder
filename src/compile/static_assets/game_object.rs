@@ -540,7 +540,13 @@ impl Element {
                 value
             };
             if let Some(index) = index {
-                self.attributes[index].1 = value;
+                // EA appends a replacement xml:base when two included modules merge.
+                if name == "xml:base" {
+                    self.attributes.remove(index);
+                    self.attributes.push((name, value));
+                } else {
+                    self.attributes[index].1 = value;
+                }
             } else {
                 self.attributes.push((name, value));
             }
