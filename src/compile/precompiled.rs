@@ -83,7 +83,9 @@ fn asset_paths(directory: &Path) -> io::Result<(Vec<PathBuf>, Sidecars)> {
             }
         }
     }
-    paths.sort_unstable();
+    // EA's Windows directory enumeration orders mixed-case asset filenames
+    // case-insensitively, with letters before underscores.
+    paths.sort_by_cached_key(|path| path.as_os_str().to_ascii_uppercase());
     Ok((paths, sidecars))
 }
 
