@@ -4004,6 +4004,53 @@ fn maps_link_worldbuilder_models_and_keep_local_overrides() {
 }
 
 #[test]
+fn map_inheritance_removes_choice_modules_by_id_even_with_an_unknown_tag() {
+    let root = scratch_root();
+    copy_bundled_sdk_schema(Path::new(env!("CARGO_MANIFEST_DIR")), &root);
+    let stock = compile_static_without_includes(&root);
+    fs::write(root.join("worldbuilder.manifest"), stock.manifest).unwrap();
+    let map = root.join("map.xml");
+    let compile = |module: &str| {
+        fs::write(
+            &map,
+            format!(
+                r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset" xmlns:xai="uri:ea.com:eala:asset:instance">
+                <GameObject id="Parent">
+                    <Body><ActiveBody id="Body" MaxHealth="100"/></Body>
+                    <Behaviors><StealthDetectorUpdate id="Detector" DetectionRange="25"/></Behaviors>
+                </GameObject>
+                <GameObject id="Derived" inheritFrom="Parent">
+                    <Behaviors>{module}</Behaviors>
+                </GameObject>
+                </AssetDeclaration>"#
+            ),
+        )
+        .unwrap();
+        compile_map(&map, &root, &root)
+    };
+    let known =
+        compile(r#"<StealthDetectorUpdate id="Detector" xai:joinAction="Remove"/>"#).unwrap();
+    let unknown = compile(r#"<UnknownBehavior id="Detector" xai:joinAction="Remove"/>"#).unwrap();
+    let absent = compile(r#"<UnknownBehavior id="Absent" xai:joinAction="Remove"/>"#).unwrap();
+    let unchanged = compile("").unwrap();
+    assert_eq!(unknown.manifest, known.manifest);
+    assert_eq!(unknown.files.bin, known.files.bin);
+    assert_eq!(unknown.files.relo, known.files.relo);
+    assert_eq!(unknown.files.imp, known.files.imp);
+    assert_eq!(absent.manifest, unchanged.manifest);
+    assert_eq!(absent.files.bin, unchanged.files.bin);
+    assert_ne!(unknown.files.bin, unchanged.files.bin);
+    let error = compile(r#"<UnknownBehavior id="Detector"/>"#)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("unexpected UnknownBehavior in Behaviors")
+    );
+}
+
+#[test]
 fn map_missing_nested_include_names_map_and_source() {
     let root = scratch_root();
     let map = root.join("map.xml");

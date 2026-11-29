@@ -562,14 +562,23 @@ impl Element {
         action: Join,
         path: &Path,
     ) -> io::Result<()> {
-        let position = shape
+        let action = child.action.unwrap_or(action);
+        let field = shape
             .children
             .iter()
-            .position(|field| field.name == child.name)
-            .ok_or_else(|| invalid(path, format!("unexpected {} in {}", child.name, self.name)))?;
-        let field = shape.children[position];
-        let action = child.action.unwrap_or(action);
-        let matched = if shape.repeated_choice || !shape.choice && field.repeated {
+            .enumerate()
+            .find(|(_, field)| field.name == child.name);
+        // EA resolves removals in polymorphic choices even if the tag is absent
+        // from the schema. Repeated choices identify the module by its ID.
+        if field.is_none() && !(shape.choice && action == Join::Remove) {
+            return Err(invalid(
+                path,
+                format!("unexpected {} in {}", child.name, self.name),
+            ));
+        }
+        let matched = if shape.repeated_choice
+            || !shape.choice && field.is_some_and(|(_, field)| field.repeated)
+        {
             child.attribute("id").and_then(|id| {
                 self.children
                     .iter()
@@ -583,15 +592,18 @@ impl Element {
                 .position(|item| item.name == child.name)
         };
         if let Some(index) = matched {
-            if action == Join::Append && self.children[index].name == child.name {
+            if let Some((_, field)) = field
+                && action == Join::Append
+                && self.children[index].name == child.name
+            {
                 return self.children[index].merge(child, schema, &field.kind, action, path);
             }
             self.children.remove(index);
             self.removed_child = true;
         }
-        if action == Join::Remove {
+        let Some((position, field)) = field.filter(|_| action != Join::Remove) else {
             return Ok(());
-        }
+        };
         let mut element = Self::new(&child.name);
         let index = if shape.choice {
             if child.top { 0 } else { self.children.len() }
