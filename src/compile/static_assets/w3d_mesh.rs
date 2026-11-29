@@ -532,7 +532,8 @@ fn append_skin(
     if used > 1 {
         let mut weights = Vec::with_capacity(count * 4);
         for &(_, weight) in &groups[0] {
-            let first = (weight * 255.0).round() as u8;
+            // EA preserves the parsed float's precision through scaling and quantization.
+            let first = (f64::from(weight) * 255.0).round() as u8;
             weights.extend([first, 255 - first, 0, 0]);
         }
         streams.push(VertexStream {

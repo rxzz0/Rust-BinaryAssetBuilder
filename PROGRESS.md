@@ -18,6 +18,8 @@
 
 ## Checkpoints
 
+- Checkpoint 603 — Reproduced both GenEvo Windmill mesh mismatches locally from the supplied skin mesh. EA scales the parsed bone weight before rounding with more precision than the previous Rust f32 multiply. With the native precision fix, OBJECT03 and PROVOD match the saved full EA payload fingerprints exactly, and an alternate weight sweep matches local EA. All 465 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK, project-root and tester releases (SHA-256 `444792BF8394A86ABD23CD282616BD70F028295BB1D18664716D0CA1C42F906C`). Full GenEvo verification is pending. ChinaInfernoCannonShell.xml is archived in `target/genevo603`; its exact comparison needs GenEvo_BaseProjectile.xml and the values of the three referenced globals. Five-hour usage was 40%.
+
 - Checkpoint 602 — Verified the fresh full GenEvo EA manifest and fingerprints in `target/genevo602` against the latest default Rust capture in `target/genevo601`. Each compiler reproduced its previous full capture exactly. The full EA build still differs from the clean EA probe on the portrait. The same 23 assets have chunk differences, and 128 instance hashes and two names differ. The next texture comparison needs the original full build context, starting with the EA detailed log around the portrait. No compiler change.
 
 - Checkpoint 600 — Validated the tester's clean two-texture probe in `target/genevo600`. Its EA manifest is byte-identical to local EA and all six chunk SHA-256 hashes match. FXGrain also matches the saved full GenEvo EA chunk hashes. The portrait differs from the saved full GenEvo EA payload despite having the same EA instance hash, size, imports and relocations. The isolated probe is complete. No compiler change.
