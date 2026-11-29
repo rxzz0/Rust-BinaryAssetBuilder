@@ -17,6 +17,8 @@
 
 ## Checkpoints
 
+- Checkpoint 582 — Rebuilt the supplied GenEvo Portrait_Temp_Ability TGA using its original declaration. Local EA and Rust emit identical 11,076-byte payloads and match the tester's Rust fingerprint. The tester's EA fingerprint differs with the same instance hash. A second local EA run with SDK flags produced identical output. Get the one loose EA portrait asset from the tester's matching build to locate the changed bytes. No compiler change.
+
 - Checkpoint 581 — Validated both GenEvo Step 6 fingerprint reports against their manifests. The three linked chunks match for 25,205 of 25,228 assets, including every asset with an instance hash difference. Twenty-three other assets have chunk differences: nine GameObjects (payload and relocations), eight textures and two meshes (payload), and four AI strategic states (relocations). All import chunks match. See `target/genevo581/linked-differences.tsv`. No compiler change.
 
 - Checkpoint 580 — Mod Studio's Save Raw Step 6 Manifest option now also emits a TSV with asset IDs, chunk lengths and SHA-256 fingerprints. Reports omit source paths, asset names and raw content. Verified both capture commands with EA and Rust outputs, independently checked hashes, and tested changed and truncated chunks. No compiler executable change.
