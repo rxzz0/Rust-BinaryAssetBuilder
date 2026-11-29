@@ -6,13 +6,16 @@ use crate::compile::{
 };
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const GENERATED: [&str; 5] = ["manifest", "bin", "relo", "imp", "version"];
+const OWNER_PREFIX: &str = "owner-";
 
 pub(crate) enum Contents {
     Bytes(Vec<u8>),
@@ -234,25 +237,16 @@ pub(crate) fn publish_prepared(
         )
     })?;
     let stage = output.join(".rust-streams");
-    fs::create_dir(&stage).map_err(|error| {
-        let message = if error.kind() == io::ErrorKind::AlreadyExists {
-            format!(
-                "build staging path already exists at {}. If no build is running, move it outside the build output before retrying",
-                stage.display()
-            )
-        } else {
-            format!("cannot create build staging directory {} ({error})", stage.display())
-        };
-        io::Error::new(error.kind(), message)
-    })?;
     let fresh = stage.join("new");
     let old = stage.join("previous");
+    let publishing = stage.join("publishing");
+    let owner = lock_stage(&stage, &fresh, &old, &publishing)?;
     let mut backed_up = Vec::new();
     let mut published = Vec::new();
     let mut outputs = match prepare() {
         Ok(outputs) => outputs,
         Err(error) => {
-            fs::remove_dir(&stage)?;
+            remove_stage(&stage, &fresh, &old, &publishing, owner);
             return Err(error);
         }
     };
@@ -351,6 +345,9 @@ pub(crate) fn publish_prepared(
                 previous.push(name.clone());
             }
         }
+        // From this point an interruption can leave the live stream partially
+        // replaced. Keep its backups for recovery if that happens.
+        File::create_new(&publishing)?;
         for name in previous {
             let backup = old.join(&name);
             fs::create_dir_all(backup.parent().unwrap())?;
@@ -376,10 +373,10 @@ pub(crate) fn publish_prepared(
                 stage.display()
             )));
         }
-        remove_stage(&stage, &fresh, &old);
+        remove_stage(&stage, &fresh, &old, &publishing, owner);
         return Err(error);
     }
-    remove_stage(&stage, &fresh, &old);
+    remove_stage(&stage, &fresh, &old, &publishing, owner);
     Ok(())
 }
 
@@ -408,9 +405,116 @@ fn rollback(
     Ok(())
 }
 
-fn remove_stage(stage: &Path, fresh: &Path, old: &Path) {
-    for dir in [fresh, old] {
-        let _ = fs::remove_dir_all(dir);
+fn lock_stage(
+    stage: &Path,
+    fresh: &Path,
+    old: &Path,
+    publishing: &Path,
+) -> io::Result<(PathBuf, File)> {
+    let occupied = || {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "build staging path already exists at {}. If no build is running, move it outside the build output before retrying",
+                stage.display()
+            ),
+        )
+    };
+    match fs::create_dir(stage) {
+        Ok(()) => {
+            static NEXT_OWNER: AtomicU64 = AtomicU64::new(0);
+            let time = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let owner = stage.join(format!(
+                "{OWNER_PREFIX}{}-{}-{}",
+                std::process::id(),
+                time.as_nanos(),
+                NEXT_OWNER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&owner)?;
+            acquire_stage_lock(&lock, stage)?;
+            if !owner.try_exists()? {
+                return Err(occupied());
+            }
+            Ok((owner, lock))
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(stage)?.file_type().is_dir() {
+                return Err(occupied());
+            }
+            let mut owner = None;
+            for entry in fs::read_dir(stage)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(OWNER_PREFIX)
+                    && entry.file_type()?.is_file()
+                    && owner.is_none()
+                {
+                    owner = Some(path);
+                } else if path != fresh && path != old && path != publishing {
+                    return Err(occupied());
+                }
+            }
+            let owner = owner.ok_or_else(occupied)?;
+            let lock = OpenOptions::new().read(true).write(true).open(&owner)?;
+            acquire_stage_lock(&lock, stage)?;
+            // Another build could have cleaned this stage and created a new
+            // one while we opened the old lock. Its owner name will differ.
+            if !owner.try_exists()? || publishing.try_exists()? {
+                return Err(occupied());
+            }
+            ignore_missing(fs::remove_dir(old)).map_err(|_| occupied())?;
+            ignore_missing(fs::remove_dir_all(fresh))?;
+            Ok((owner, lock))
+        }
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!(
+                "cannot create build staging directory {} ({error})",
+                stage.display()
+            ),
+        )),
     }
-    let _ = fs::remove_dir(stage);
+}
+
+fn acquire_stage_lock(lock: &File, stage: &Path) -> io::Result<()> {
+    match lock.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "another build is using the staging directory {}",
+                stage.display()
+            ),
+        )),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn remove_stage(stage: &Path, fresh: &Path, old: &Path, publishing: &Path, owner: (PathBuf, File)) {
+    let (owner, lock) = owner;
+    if [fresh, old]
+        .into_iter()
+        .all(|dir| ignore_missing(fs::remove_dir_all(dir)).is_ok())
+        && ignore_missing(fs::remove_file(publishing)).is_ok()
+        && fs::remove_file(owner).is_ok()
+    {
+        drop(lock);
+        let _ = fs::remove_dir(stage);
+    }
 }

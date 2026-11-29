@@ -16,6 +16,8 @@
 
 ## Checkpoints
 
+- Checkpoint 592 — Reborn Step 6 retries can reuse an interrupted Rust staging directory after verifying that its owner lock has been released and publication never began. An active build, older staging directory, or interrupted publication retains its files. The tester must move the existing legacy `.rust-streams` directory out of the build output once. All 463 Windows x64 tests, formatting and strict Clippy passed. All four linked files per atlas fixture match the previous Rust release. Installed and verified SDK and project-root release SHA-256 `24A51385DDD0BA046FDEB6119A46C0CF3B3C20CE68D47AC6E131387276F3981F`.
+
 - Checkpoint 591 — Matched first-mip alpha midpoint decisions by rounding each normalized triangle-filter accumulation to single precision. The three broader EA fixtures gained 584 full DXT5 matches and 974 alpha matches with zero full-block regressions. The narrow atlas still matches all 21,824 blocks and all four linked files. All 462 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK and project-root release SHA-256 `CC6ACF0E75F9FAA55A333CFF095384FE00348B2C2A6F50215857A4F5BF077AC3`.
 
 - Checkpoint 590 — Fixed stored-ramp alpha index assignment for fractional mip ranges above seven and at most eight. The broader fixtures gained 78 full DXT5 matches with zero regressions and now match 81,402 of 87,296. The narrow fixture still matches all 21,824 blocks and all four linked files. All 462 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK and project-root release SHA-256 82A4F765E567F1C2DF793182FF820B3C6D96456A8B53BC598779661286BDD483.

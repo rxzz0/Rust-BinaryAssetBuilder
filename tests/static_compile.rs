@@ -712,6 +712,45 @@ fn sdk_static_reports_occupied_staging_path_and_preserves_recovery_files() {
 }
 
 #[test]
+fn sdk_static_retries_abandoned_staging_without_interrupting_active_publication() {
+    let root = scratch_root();
+    let input = root.join("Mods/Example/Data/Mod.xml");
+    let built = root.join("builtmods");
+    let output = built.join("mods/example/data");
+    let stage = output.join(".rust-streams");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset" />"#,
+    )
+    .unwrap();
+    compile_sdk_static(&input, &root, &built).unwrap();
+    let baseline = fs::read(output.join("mod.manifest")).unwrap();
+
+    let partial = stage.join("new/mod.manifest");
+    fs::create_dir_all(partial.parent().unwrap()).unwrap();
+    fs::write(&partial, b"incomplete").unwrap();
+    let owner = fs::File::create(stage.join("owner-test")).unwrap();
+    owner.try_lock().unwrap();
+    let error = compile_sdk_static(&input, &root, &built).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read(&partial).unwrap(), b"incomplete");
+    drop(owner);
+
+    let publishing = stage.join("publishing");
+    fs::write(&publishing, b"").unwrap();
+    let error = compile_sdk_static(&input, &root, &built).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&partial).unwrap(), b"incomplete");
+
+    fs::remove_file(publishing).unwrap();
+    compile_sdk_static(&input, &root, &built).unwrap();
+    assert!(!stage.exists());
+    assert_eq!(fs::read(output.join("mod.manifest")).unwrap(), baseline);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sdk_static_treats_missing_source_includes_as_empty() {
     let root = scratch_root();
     let data = root.join("Mods/Example/Data");
