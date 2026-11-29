@@ -18,6 +18,8 @@
 
 ## Checkpoints
 
+- Checkpoint 612 — Fixed the Mod Studio logging script's .NET 2.0 compatibility. The legacy compiler rejects the previous three-argument Path.Combine call and compiles the corrected SDK script. Updated the working SDK and tester copies.
+
 - Checkpoint 611 — Added automatic Mod Studio build logs under the SDK's `buildlogs` folder. Rust and EA each retain three logs with the options at the top and success or failure in the filename. Verified x86 Mod Studio output capture, both outcomes, retention, and interrupted-log recovery for the bundled and installed scripts. Updated the working SDK and tester copies.
 
 - Checkpoint 610 — Matched EA expression evaluation by reading decimal defines at single precision before promoting to double. Direct decimal literals retain EA double precision. Verified all 44 GenEvo armor assets against the saved full EA hashes and fingerprints, including the 12 formerly different records. The four local armor stream files match EA byte for byte. The 11,268-asset stock Global Data build still matches the en-US EA baseline across all four files. All 468 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK, project-root and tester releases (SHA-256 `1C4B709F46AF2E559E1F09991434570AD27E3A20D3FC34BD74331FF940287222`). Removed completed armor working copies and extracts.

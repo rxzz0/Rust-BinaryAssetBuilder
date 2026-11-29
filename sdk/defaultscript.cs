@@ -350,7 +350,7 @@ namespace EALABuild
             public BuildLog(string sdkDirectory, bool useEa)
             {
                 this.useEa = useEa;
-                prefix = Path.Combine(sdkDirectory, "buildlogs", useEa ? "ea" : "rust");
+                prefix = Path.Combine(Path.Combine(sdkDirectory, "buildlogs"), useEa ? "ea" : "rust");
             }
 
             private string LogPath(int slot, string outcome)
@@ -386,7 +386,7 @@ namespace EALABuild
 
                 writer = new StreamWriter(new FileStream(running, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
                 writer.AutoFlush = true;
-                writer.WriteLine("Build started: " + DateTimeOffset.Now.ToString("o"));
+                writer.WriteLine("Build started (UTC): " + DateTime.UtcNow.ToString("o"));
                 writer.WriteLine("Mod: " + modName);
                 writer.WriteLine("Compiler: " + (useEa ? "EA" : "Rust"));
                 writer.WriteLine("Options:");
