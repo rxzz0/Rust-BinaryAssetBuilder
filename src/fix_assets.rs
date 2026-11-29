@@ -89,7 +89,7 @@ fn fix_assets_impl(
                 return Err(invalid("expected a base RA3 PC stream"));
             }
             check_linked_files(input, &manifest)?;
-            let external = external_ids(&manifest, directory, directory, references)?;
+            let mut external = external_ids(&manifest, directory, directory, references)?;
             if let Some(game_data) = game_data {
                 let mut base = bytes.clone();
                 let hashes = match worldbuilder_hashes(references) {
@@ -125,9 +125,22 @@ fn fix_assets_impl(
                 }
                 return Ok(outputs);
             }
-            let order = dependency_order(&manifest, &external, allow_missing)?;
             if !manifest.assets.is_empty() {
                 let hashes = worldbuilder_hashes(references)?;
+                if allow_missing {
+                    external.extend(
+                        manifest
+                            .assets
+                            .iter()
+                            .flat_map(|asset| asset.references.iter())
+                            .filter(|id| {
+                                crate::compile::stock_render_reference(*id, |candidate| {
+                                    hashes.contains_key(candidate)
+                                })
+                                .is_some()
+                            }),
+                    );
+                }
                 for asset in &mut manifest.assets {
                     if let Some(&hash) = hashes.get(&asset.id)
                         && asset.instance_hash != hash
@@ -137,6 +150,7 @@ fn fix_assets_impl(
                     }
                 }
             }
+            let order = dependency_order(&manifest, &external, allow_missing)?;
             stats.assets = manifest.assets.len();
             let reordered = order.iter().copied().ne(0..order.len());
             let mut outputs = Vec::new();

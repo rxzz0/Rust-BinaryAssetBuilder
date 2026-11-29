@@ -584,7 +584,19 @@ impl From<AssetId> for AssetReference {
 
 const BASE_ASSET_TYPE: u32 = 0x50c6_8ad4;
 const AUDIO_ASSET_TYPE: u32 = 0x4053_c714;
-const RENDER_ASSET_TYPE: u32 = 0xb22f_87c9;
+pub(crate) const RENDER_ASSET_TYPE: u32 = 0xb22f_87c9;
+const RENDER_ASSET_SUBTYPES: &[&str] = &["W3DContainer", "W3DMesh", "W3DCollisionBox"];
+
+pub(crate) fn stock_render_reference(
+    id: AssetId,
+    contains: impl Fn(&AssetId) -> bool,
+) -> Option<AssetId> {
+    (id.type_id == RENDER_ASSET_TYPE).then_some(())?;
+    AssetReference::from(id)
+        .candidate_ids()
+        .skip(1)
+        .find(contains)
+}
 
 impl AssetReference {
     fn candidate_ids(&self) -> impl Iterator<Item = AssetId> + '_ {
@@ -598,7 +610,7 @@ impl AssetReference {
         static CONQUER_CARD_TYPE: std::sync::LazyLock<u32> =
             std::sync::LazyLock::new(|| fast_hash(conquer_cards::BASE.as_bytes()));
         let subtypes: &[&str] = match (self.id.type_id, self.external_type) {
-            (RENDER_ASSET_TYPE, _) => &["W3DContainer", "W3DMesh", "W3DCollisionBox"],
+            (RENDER_ASSET_TYPE, _) => RENDER_ASSET_SUBTYPES,
             (AUDIO_ASSET_TYPE, _) | (_, Some(AUDIO_ASSET_TYPE)) => &[
                 "AudioEvent",
                 "AudioEventOverridable",
@@ -1692,7 +1704,18 @@ impl Compiler<'_> {
                 }
                 let Some(external) = reference
                     .external_id(&self.external_ids)
-                    .or_else(|| reference.external_id(&worldbuilder_ids))
+                    .or_else(|| {
+                        reference.external_id(&worldbuilder_ids).map(|id| {
+                            let declared = reference.declared_id();
+                            if self.reference_mode == ReferenceMode::SdkStatic
+                                && declared.type_id == RENDER_ASSET_TYPE
+                            {
+                                declared
+                            } else {
+                                id
+                            }
+                        })
+                    })
                     .or_else(|| {
                         reference
                             .external_id(&self.map_mod_ids)

@@ -1,6 +1,7 @@
 //! Resolves stock WorldBuilder dependencies for the SDK's Fix Assets step.
 
 use super::{FixResult, invalid, stream_order};
+use crate::compile::stock_render_reference;
 use crate::compile_batch::{Contents, Output};
 use crate::manifest::{AssetEntry, AssetId, ByteOrder, ChunkSizes, Manifest};
 use crate::sdk_references::member_range;
@@ -61,6 +62,28 @@ pub(super) fn resolve(
         .map(|(index, asset)| (asset.id, index))
         .collect();
     let local_ids: HashSet<_> = manifest.assets.iter().map(|asset| asset.id).collect();
+    // The raw static stream preserves abstract WorldBuilder render references.
+    // Resolve them here before collecting and ordering stock dependencies.
+    let replacements: HashMap<_, _> = manifest
+        .assets
+        .iter()
+        .flat_map(|asset| asset.references.iter())
+        .filter(|id| !local_ids.contains(id) && !external.contains(id))
+        .filter_map(|id| {
+            stock_render_reference(id, |candidate| stock_index.contains_key(candidate))
+                .map(|target| (id, target.type_id))
+        })
+        .collect();
+    let resolved_bytes;
+    let resolved_manifest;
+    let manifest = if replacements.is_empty() {
+        manifest
+    } else {
+        Manifest::replace_pc_reference_types(&mut base, manifest, &replacements);
+        resolved_bytes = base.clone();
+        resolved_manifest = Manifest::parse(&resolved_bytes).map_err(invalid)?;
+        &resolved_manifest
+    };
     let roots = manifest
         .assets
         .iter()

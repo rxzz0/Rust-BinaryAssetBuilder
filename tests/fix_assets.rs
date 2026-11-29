@@ -163,12 +163,15 @@ fn sdk_fix_copies_stock_dependencies_and_preserves_resolver_duplicates() {
     fs::create_dir_all(&stock_dir).unwrap();
     fn id(instance_id: u32) -> AssetId {
         AssetId {
-            type_id: 1,
+            type_id: if instance_id == 2 { 0xf0f0_8712 } else { 1 },
             instance_id,
         }
     }
     let leaf_refs = [id(1)];
-    let consumer_refs = [id(2)];
+    let consumer_refs = [AssetId {
+        type_id: 0xb22f_87c9,
+        instance_id: 2,
+    }];
     let sizes = ChunkSizes {
         instance: 4,
         relocations: 0,
@@ -215,7 +218,7 @@ fn sdk_fix_copies_stock_dependencies_and_preserves_resolver_duplicates() {
         manifest(
             vec![
                 asset(1, b"Type:Leaf", 1, &[]),
-                asset(2, b"Type:Branch", 2, &leaf_refs),
+                asset(2, b"W3DContainer:Branch", 2, &leaf_refs),
             ],
             123,
         ),
@@ -255,6 +258,10 @@ fn sdk_fix_copies_stock_dependencies_and_preserves_resolver_duplicates() {
         [id(1), id(1), id(2), id(3)]
     );
     assert_eq!(fixed.assets[1].instance_hash, 1);
+    assert_eq!(
+        fixed.assets[3].references.iter().collect::<Vec<_>>(),
+        [id(2)]
+    );
     assert_eq!(
         &fs::read(input.with_extension("bin")).unwrap()[4..],
         b"leafleafforkuser"

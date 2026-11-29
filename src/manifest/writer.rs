@@ -1,4 +1,4 @@
-use super::{AssetId, ByteOrder, HEADER_SIZE, Manifest, ManifestError, entry_size};
+use super::{ASSET_ID_SIZE, AssetId, ByteOrder, HEADER_SIZE, Manifest, ManifestError, entry_size};
 use std::collections::HashMap;
 
 impl Manifest<'_> {
@@ -111,6 +111,25 @@ impl Manifest<'_> {
         output.extend(asset_names.bytes);
         output.extend(source_names.bytes);
         Ok(output)
+    }
+
+    /// Rewrites resolved reference types in a validated little-endian PC stream.
+    pub(crate) fn replace_pc_reference_types(
+        base: &mut [u8],
+        manifest: &Self,
+        replacements: &HashMap<AssetId, u32>,
+    ) {
+        let references_start = HEADER_SIZE + manifest.assets.len() * 48;
+        for (index, asset) in manifest.assets.iter().enumerate() {
+            let field = HEADER_SIZE + index * 48 + 16;
+            let offset = u32::from_le_bytes(base[field..field + 4].try_into().unwrap()) as usize;
+            for (index, id) in asset.references.iter().enumerate() {
+                if let Some(&kind) = replacements.get(&id) {
+                    let offset = references_start + offset + index * ASSET_ID_SIZE;
+                    base[offset..offset + 4].copy_from_slice(&kind.to_le_bytes());
+                }
+            }
+        }
     }
 
     /// Reorders the entries like StreamSorter while keeping the original table offsets.
