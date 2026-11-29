@@ -18,6 +18,8 @@
 
 ## Checkpoints
 
+- Checkpoint 602 — Verified the fresh full GenEvo EA manifest and fingerprints in `target/genevo602` against the latest default Rust capture in `target/genevo601`. Each compiler reproduced its previous full capture exactly. The full EA build still differs from the clean EA probe on the portrait. The same 23 assets have chunk differences, and 128 instance hashes and two names differ. The next texture comparison needs the original full build context, starting with the EA detailed log around the portrait. No compiler change.
+
 - Checkpoint 600 — Validated the tester's clean two-texture probe in `target/genevo600`. Its EA manifest is byte-identical to local EA and all six chunk SHA-256 hashes match. FXGrain also matches the saved full GenEvo EA chunk hashes. The portrait differs from the saved full GenEvo EA payload despite having the same EA instance hash, size, imports and relocations. The isolated probe is complete. No compiler change.
 
 - Checkpoint 598 — Reproduced FXGrain_GenEvo from the original 256×256 TGA and declaration. Local EA, the tester's EA fingerprint and default Rust agree. The alternate Rust mode reproduces the reported FXGrain regression. Local EA emits the default portrait bytes when both source images are built together in either declaration order. The tester's full-mod fingerprints therefore require different behavior for the two textures, and the local results do not support a switch based on resize or dimensions. Built and verified the two-texture GenEvoTextureProbe ZIP in `target/genevo598`. Next compare a cache-cleared EA run of this probe on the tester's machine against the saved full-mod fingerprints. No compiler change.
