@@ -484,6 +484,25 @@ fn fit_filtered_alpha(samples: &[f64; 16], block: &mut [u8; 16]) {
         block[..2].copy_from_slice(&[high, low]);
         block[2..8].copy_from_slice(&fitted.to_le_bytes()[..6]);
     }
+    if span > 7.0 {
+        // A fractional range wider than seven steps needs nearest-sample
+        // assignment against the stored ramp. Midpoint ties use the higher alpha.
+        const RAMP: [u64; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
+        let palette: [f64; 8] =
+            std::array::from_fn(|position| alpha_at(block[0], block[1], position as f64).round());
+        let mut indices = 0;
+        for (i, &sample) in samples.iter().enumerate() {
+            let position = (0..8)
+                .min_by(|&a, &b| {
+                    (sample - palette[a])
+                        .abs()
+                        .total_cmp(&(sample - palette[b]).abs())
+                })
+                .unwrap();
+            indices |= RAMP[position] << (3 * i);
+        }
+        block[2..8].copy_from_slice(&indices.to_le_bytes()[..6]);
+    }
 }
 
 // For each byte that the interpolated ramp can represent exactly, find the
