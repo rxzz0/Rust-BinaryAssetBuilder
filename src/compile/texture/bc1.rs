@@ -142,10 +142,10 @@ fn append_image(
             }
             if mode == Mode::Dxt3 {
                 let mut nibbles = 0u64;
-                for row in 0..4 {
-                    for column in 0..4 {
-                        let index =
-                            row.min(block_height - 1) * block_width + column.min(block_width - 1);
+                // EA leaves the unused alpha nibbles of a partial block zeroed.
+                for row in 0..block_height {
+                    for column in 0..block_width {
+                        let index = row * block_width + column;
                         nibbles |= u64::from(alpha[index]) << (4 * (row * 4 + column));
                     }
                 }

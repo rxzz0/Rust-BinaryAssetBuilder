@@ -591,4 +591,20 @@ mod tests {
         assert_eq!(rgba.len(), 128 + 16 * 4);
         assert_eq!(&rgba[128..132], &[0, 0, 255, 127]);
     }
+
+    #[test]
+    fn dxt3_mipmaps_zero_unused_alpha_nibbles() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        tga.extend([0, 0, 255, 128].repeat(16));
+
+        let dds = compile_tga(&tga, true, "DXT3", false).unwrap();
+        assert_eq!(&dds[128..136], &[0x88; 8]);
+        assert_eq!(&dds[144..152], &[0x88, 0, 0x88, 0, 0, 0, 0, 0]);
+        assert_eq!(&dds[160..168], &[0x08, 0, 0, 0, 0, 0, 0, 0]);
+    }
 }
