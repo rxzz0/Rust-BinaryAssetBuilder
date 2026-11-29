@@ -17,6 +17,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 
@@ -26,6 +28,8 @@ namespace EALABuild
     {
 		#region Member variables
         Dictionary<string, Object> currentGUIData;
+        List<GUIElementData> modGUIData;
+        BuildLog buildLog;
         static int MOD_BUILD_STEPS = 11;
         static string DEFAULT_GAME_VERSION = "1.12";
 		static string DEFAULT_MOD_VERSION = "1.00";
@@ -150,15 +154,24 @@ namespace EALABuild
 		// This function is called on the successful completion of a build step.
         public void onStepSuccess(int stepId)
         {
-            if (stepId == 9 && !UseEaCompiler() && shouldExecuteStep(10) && OverlapMiscBigs())
-                StartMiscBig();
-            if (BuildHelper.GetNextExecutableStep() != -1)
+            try
             {
-                executeModBuildStep(BuildHelper.CurrentStep);
+                if (stepId == 9 && !UseEaCompiler() && shouldExecuteStep(10) && OverlapMiscBigs())
+                    StartMiscBig();
+                if (BuildHelper.GetNextExecutableStep() != -1)
+                {
+                    executeModBuildStep(BuildHelper.CurrentStep);
+                }
+                else
+                {
+                    BuildHelper.OnBuildComplete();
+                    FinishBuildLog("success");
+                }
             }
-            else
+            catch (Exception error)
             {
-                BuildHelper.OnBuildComplete();
+                LogBuildException(error);
+                throw;
             }
         }
 
@@ -167,6 +180,7 @@ namespace EALABuild
         {
             StopBigBuild();
             BuildHelper.DisplayLine(String.Format("Build failed on step {0}", stepId));
+            FinishBuildLog("failed");
         }
 
 		// This function is called to determine if a step should execute.
@@ -197,7 +211,20 @@ namespace EALABuild
         {
             currentGUIData = GUIResults;
             BuildHelper.CurrentBuildSteps = MOD_BUILD_STEPS;
+            StartBuildLog(modName);
+            try
+            {
+                StartModBuild();
+            }
+            catch (Exception error)
+            {
+                LogBuildException(error);
+                throw;
+            }
+        }
 
+        private void StartModBuild()
+        {
 			//Variables
 			Mod = BuildHelper.BuildTarget;
 			ModPath = SDKDirectory + "\\mods\\" + Mod;
@@ -250,9 +277,193 @@ namespace EALABuild
             modGUIData.Add(new GUIElementData("hideRustWarnings", "Hide Rust warnings", GUIElementData.CheckBoxType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("mv", "Mod Version:", GUIElementData.LabelType, ScriptIndex.ModScript));
             modGUIData.Add(new GUIElementData("modversion", DEFAULT_MOD_VERSION, GUIElementData.InputBoxType, ScriptIndex.ModScript));
+            this.modGUIData = modGUIData;
 			return modGUIData;
         }
         #endregion
+
+        private void StartBuildLog(string modName)
+        {
+            FinishBuildLog("failed");
+            try
+            {
+                buildLog = new BuildLog(SDKDirectory, UseEaCompiler());
+                buildLog.Start(modName, modGUIData, currentGUIData);
+            }
+            catch (Exception error)
+            {
+                FinishBuildLog("failed");
+                BuildHelper.DisplayLine("Warning: Could not start the build log. " + error.Message);
+            }
+        }
+
+        private void FinishBuildLog(string outcome)
+        {
+            if (buildLog == null)
+                return;
+
+            BuildLog log = buildLog;
+            buildLog = null;
+            try
+            {
+                log.Finish(outcome);
+            }
+            catch (Exception error)
+            {
+                BuildHelper.DisplayLine("Warning: Could not finalize the build log. " + error.Message);
+            }
+        }
+
+        private void LogBuildException(Exception error)
+        {
+            if (buildLog == null)
+                return;
+            BuildHelper.DisplayLine("Build failed: " + error.Message);
+            FinishBuildLog("failed");
+        }
+
+        private sealed class BuildLog
+        {
+            private const int EM_GETTEXTRANGE = 0x044B;
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct TextRange
+            {
+                public int Start;
+                public int End;
+                public IntPtr Buffer;
+            }
+
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr parameter, ref TextRange range);
+
+            private readonly string prefix;
+            private readonly bool useEa;
+            private object output;
+            private EventInfo textChanged;
+            private PropertyDescriptor textLength;
+            private IntPtr outputHandle;
+            private int position;
+            private FileStream rotationLock;
+            private StreamWriter writer;
+
+            public BuildLog(string sdkDirectory, bool useEa)
+            {
+                this.useEa = useEa;
+                prefix = Path.Combine(sdkDirectory, "buildlogs", useEa ? "ea" : "rust");
+            }
+
+            private string LogPath(int slot, string outcome)
+            {
+                return prefix + "-" + slot + "-" + outcome + ".log";
+            }
+
+            public void Start(string modName, List<GUIElementData> settings, Dictionary<string, Object> options)
+            {
+                // Mod Studio compiles scripts without a Windows Forms reference. Read
+                // its same output control used by the built-in Save Build Log button.
+                const BindingFlags hiddenInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+                object studio = typeof(BuildHelper).GetField("parent", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                output = studio.GetType().GetField("rtbGUIOutput", hiddenInstance).GetValue(studio);
+                textChanged = output.GetType().GetEvent("TextChanged");
+                PropertyDescriptorCollection properties = TypeDescriptor.GetProperties(output);
+                textLength = properties["TextLength"];
+                outputHandle = (IntPtr)properties["Handle"].GetValue(output);
+
+                Directory.CreateDirectory(Path.GetDirectoryName(prefix));
+                rotationLock = new FileStream(prefix + ".lock", FileMode.OpenOrCreate, FileAccess.Write,
+                    FileShare.None, 4096, FileOptions.DeleteOnClose);
+                string running = LogPath(1, "running");
+                if (File.Exists(running))
+                    File.Move(running, LogPath(1, "failed"));
+                foreach (string outcome in new[] { "success", "failed" })
+                {
+                    File.Delete(LogPath(3, outcome));
+                    for (int slot = 2; slot >= 1; slot--)
+                        if (File.Exists(LogPath(slot, outcome)))
+                            File.Move(LogPath(slot, outcome), LogPath(slot + 1, outcome));
+                }
+
+                writer = new StreamWriter(new FileStream(running, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
+                writer.AutoFlush = true;
+                writer.WriteLine("Build started: " + DateTimeOffset.Now.ToString("o"));
+                writer.WriteLine("Mod: " + modName);
+                writer.WriteLine("Compiler: " + (useEa ? "EA" : "Rust"));
+                writer.WriteLine("Options:");
+                foreach (GUIElementData option in settings)
+                {
+                    object value;
+                    if (!options.TryGetValue(option.DataKey, out value))
+                        continue;
+                    if (option.ControlType == GUIElementData.CheckBoxType && value is bool)
+                        writer.WriteLine("  " + option.LabelString + ": " + ((bool)value ? "On" : "Off"));
+                    else if (option.ControlType == GUIElementData.InputBoxType)
+                        writer.WriteLine("  Mod Version: " + value);
+                }
+                writer.WriteLine();
+                writer.WriteLine("Build log:");
+                AppendOutput();
+                textChanged.AddEventHandler(output, (EventHandler)OnOutputChanged);
+            }
+
+            private void OnOutputChanged(object sender, EventArgs args)
+            {
+                try
+                {
+                    AppendOutput();
+                }
+                catch (Exception error)
+                {
+                    textChanged.RemoveEventHandler(output, (EventHandler)OnOutputChanged);
+                    BuildHelper.DisplayLine("Warning: Could not write to the build log. " + error.Message);
+                }
+            }
+
+            private void AppendOutput()
+            {
+                int end = (int)textLength.GetValue(output);
+                if (end < position)
+                    position = 0; // The user cleared the visible log.
+                if (end == position)
+                    return;
+
+                // Read only the newly appended characters, without moving the caret.
+                TextRange range = new TextRange { Start = position, End = end,
+                    Buffer = Marshal.AllocHGlobal(checked((end - position + 1) * sizeof(char))) };
+                try
+                {
+                    int copied = SendMessage(outputHandle, EM_GETTEXTRANGE, IntPtr.Zero, ref range).ToInt32();
+                    if (copied != end - position)
+                        throw new IOException("Could not read the latest Mod Studio output.");
+                    // Rich Edit stores paragraph breaks as a single carriage return.
+                    writer.Write(Marshal.PtrToStringUni(range.Buffer, copied).Replace("\r", Environment.NewLine));
+                    position = end;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(range.Buffer);
+                }
+            }
+
+            public void Finish(string outcome)
+            {
+                try
+                {
+                    if (textChanged != null)
+                        textChanged.RemoveEventHandler(output, (EventHandler)OnOutputChanged);
+                    if (writer != null)
+                    {
+                        writer.Dispose();
+                        File.Move(LogPath(1, "running"), LogPath(1, outcome));
+                    }
+                }
+                finally
+                {
+                    if (rotationLock != null)
+                        rotationLock.Dispose();
+                }
+            }
+        }
 
 
         private static Type mapOptionsApplication;
