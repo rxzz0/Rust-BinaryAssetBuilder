@@ -2,6 +2,8 @@
 
 ## Open work
 
+- **Tester handoff.** Keep the project-root `tester` folder current. Replace the executable and Mod Studio script in place whenever verified replacements are ready. Remove superseded tester packages and retain only active probes.
+
 - **Map build parity (deferred).** All 28 Surge maps compile with Force Build Maps, and map output is still short of byte-for-byte EA parity. Havana has all 1,903 bundled EA asset IDs, with ten differing asset payloads (terrain atlas, two textures, two weapons and five game objects). Three relocation lists, one reference list and source paths also differ. The Tesla Coil override's payload and manifest record match apart from its source path. See `target/map572/havana-stock-comparison.txt`. Resume the map audit later.
 
 - **Reborn stream parity.** The fresh EA and Rust raw Step 6 manifests and fingerprint reports are identical for all 5,967 assets. Both agree on the Allied Command Center, Japan War Factory command set and Soviet Tesla Wall Hub records. The fresh pair is saved locally in `target/reborn587`. The historical EA manifest remains at `artifacts/reborn-parity/EAmod.manifest`. The tester reported identical SHA-256 hashes for the final EA and Rust `streams.big` after the shared build settings were requested.
