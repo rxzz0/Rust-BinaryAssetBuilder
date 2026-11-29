@@ -50,6 +50,7 @@ pub(in crate::compile) fn scripted_attributes() -> impl Iterator<Item = &'static
         "ProjectileBoneFeedbackEnabledSlots",
         "TrackMarks",
         "WadingParticleSys",
+        "Name",
     ]
     .into_iter()
     .chain(SCRIPTED_FLAGS.iter().map(|&(name, _, _)| name))
@@ -346,8 +347,7 @@ fn encode_tracer(
     Ok(Table::record(entries))
 }
 
-const SCRIPTED_STRINGS: [(&str, usize); 4] = [
-    ("Name", 8),
+const SCRIPTED_STRINGS: [(&str, usize); 3] = [
     ("AttachToBoneInAnotherModule", 0x34),
     ("TrackMarksLeftBone", 0x78),
     ("TrackMarksRightBone", 0x80),
@@ -629,10 +629,8 @@ fn scripted_model(
     ] {
         data.word(start + offset, bits);
     }
-    for (name, offset) in SCRIPTED_STRINGS {
-        if let Some(value) = node.attribute(name) {
-            data.string(start + offset, value)?;
-        }
+    if let Some(value) = node.attribute("Name") {
+        data.string(start + 0x08, value)?;
     }
     for (name, offset) in SCRIPTED_REALS {
         if let Some(value) = node.attribute(name) {
@@ -699,6 +697,11 @@ fn scripted_model(
         let offset = bone_data + index * 8;
         data.string(offset, name)?;
         bone_tokens.push((0, Target::Data(offset)));
+    }
+    for (name, offset) in SCRIPTED_STRINGS {
+        if let Some(value) = node.attribute(name) {
+            data.string(start + offset, value)?;
+        }
     }
 
     let state_offset = start + 0xa4;

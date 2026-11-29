@@ -218,7 +218,6 @@ pub(in crate::compile::static_assets) fn compile(
         out.imports.push(offset as u32);
     }
     data.relocations.sort_unstable();
-    out.imports.sort_unstable();
     if !data.relocations.is_empty() {
         data.relocations.push(u32::MAX);
     }

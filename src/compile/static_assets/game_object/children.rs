@@ -187,12 +187,6 @@ pub(super) fn encode(
         }
         targets.push(("LocomotorSet", Target::Table(Table::array(count, entries))));
     }
-    if let Some(child) = find(node, "SkirmishAIInformation")? {
-        targets.push((
-            "SkirmishAIInformation",
-            skirmish(child, data, reference_types)?,
-        ));
-    }
     let equivalents = node
         .children()
         .filter(|child| child.has_tag_name((SAGE_NS, "EquivalentTo")))
@@ -201,6 +195,12 @@ pub(super) fn encode(
     if !equivalents.is_empty() {
         let table = super::spawn::id_list(data, 0x1b8, equivalents)?;
         targets.push(("EquivalentTo", Target::Table(table)));
+    }
+    if let Some(child) = find(node, "SkirmishAIInformation")? {
+        targets.push((
+            "SkirmishAIInformation",
+            skirmish(child, data, reference_types)?,
+        ));
     }
     Ok(targets)
 }

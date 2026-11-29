@@ -25,10 +25,11 @@ const ROOT_FLAGS: [&str; 5] = [
     "IsParticleUpTowardsEmitter",
     "UseMaximumHeight",
 ];
+const ROOT_SIZE: u32 = 0xb0;
 
 pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> {
     let mut data = BinaryData {
-        payload: vec![0; 0xb0],
+        payload: vec![0; ROOT_SIZE as usize],
         relocations: Vec::new(),
         path,
     };
@@ -130,11 +131,14 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
     }
     encode_modules(children, &mut data, &mut out)?;
 
-    for offsets in [&mut data.relocations, &mut out.imports] {
-        if !offsets.is_empty() {
-            offsets.sort_unstable();
-            offsets.push(u32::MAX);
-        }
+    if !data.relocations.is_empty() {
+        data.relocations.sort_unstable();
+        data.relocations.push(u32::MAX);
+    }
+    if !out.imports.is_empty() {
+        // EA lists inline references before pointers to separately allocated data.
+        out.imports.sort_by_key(|offset| *offset >= ROOT_SIZE);
+        out.imports.push(u32::MAX);
     }
     out.payload = data.payload;
     out.relocations = data.relocations;

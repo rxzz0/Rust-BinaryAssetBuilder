@@ -372,6 +372,7 @@ struct Element {
     text: String,
     action: Option<Join>,
     top: bool,
+    removed_child: bool,
 }
 
 impl Element {
@@ -383,6 +384,7 @@ impl Element {
             text: String::new(),
             action: None,
             top: false,
+            removed_child: false,
         }
     }
 
@@ -579,6 +581,7 @@ impl Element {
                 return self.children[index].merge(child, schema, &field.kind, action, path);
             }
             self.children.remove(index);
+            self.removed_child = true;
         }
         if action == Join::Remove {
             return Ok(());
@@ -659,7 +662,8 @@ impl Element {
         if root {
             xml.push_str(" xmlns=\"uri:ea.com:eala:asset\"");
         }
-        if self.children.is_empty() && self.text.is_empty() {
+        // The EA XML DOM keeps separate end tags when its last child is removed.
+        if self.children.is_empty() && self.text.is_empty() && !self.removed_child {
             xml.push_str(" />");
             return;
         }
