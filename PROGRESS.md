@@ -17,6 +17,8 @@
 
 ## Checkpoints
 
+- Checkpoint 581 — Validated both GenEvo Step 6 fingerprint reports against their manifests. The three linked chunks match for 25,205 of 25,228 assets, including every asset with an instance hash difference. Twenty-three other assets have chunk differences: nine GameObjects (payload and relocations), eight textures and two meshes (payload), and four AI strategic states (relocations). All import chunks match. See `target/genevo581/linked-differences.tsv`. No compiler change.
+
 - Checkpoint 580 — Mod Studio's Save Raw Step 6 Manifest option now also emits a TSV with asset IDs, chunk lengths and SHA-256 fingerprints. Reports omit source paths, asset names and raw content. Verified both capture commands with EA and Rust outputs, independently checked hashes, and tested changed and truncated chunks. No compiler executable change.
 
 - Checkpoint 579 — Rebuilt the supplied Reborn AlliedCommandCenter.xml in EA and Rust with SDK includes. Both produce hash `ea6db02b` and identical payload, import and relocation chunks. The latest saved Rust manifest has the same hash. The saved EA full build records `32e2666b`. Request a fresh raw EA Step 6 manifest from the same Reborn checkout before changing this asset's encoder. No compiler change.
