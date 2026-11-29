@@ -69,6 +69,75 @@ pub(super) fn fit_rgb(colors: &[[f64; 3]; 16], block: &mut [u8; 16]) {
         }
     }
     refine_black_endpoint_fit(colors, block);
+    refine_filtered_rgb(colors, block);
+}
+
+fn refine_filtered_rgb(colors: &[[f64; 3]; 16], block: &mut [u8; 16]) {
+    let indices = u32::from_le_bytes(block[12..].try_into().unwrap());
+    if indices == (indices & 3) * 0x5555_5555
+        || !colors.iter().flatten().any(|sample| sample.fract() != 0.0)
+    {
+        return;
+    }
+    // Narrow channels use the dedicated fit above. For a wide fractional
+    // block, search both endpoints while preserving its selected partition.
+    let mut min = colors[0];
+    let mut max = colors[0];
+    for color in &colors[1..] {
+        for (c, &value) in color.iter().enumerate() {
+            min[c] = min[c].min(value);
+            max[c] = max[c].max(value);
+        }
+    }
+    if [9.0, 5.0, 9.0]
+        .into_iter()
+        .enumerate()
+        .any(|(c, step)| max[c] - min[c] <= step)
+    {
+        return;
+    }
+    let error = |ends, rounded| {
+        let palette = rgb_palette(ends, rounded);
+        colors
+            .iter()
+            .enumerate()
+            .map(|(i, &sample)| rgb_error(sample, palette[((indices >> (2 * i)) & 3) as usize]))
+            .sum::<f64>()
+    };
+    let original = rgb_endpoints(block);
+    let mut best = original;
+    let mut best_error = error(original, true);
+    let initial_error = error(original, false);
+    for channel in 0..3 {
+        for (a, b) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+        ] {
+            let ends = [
+                adjust_channel(original[0], channel, a),
+                adjust_channel(original[1], channel, b),
+            ];
+            if ends[0] <= ends[1] {
+                continue;
+            }
+            let rounded_error = error(ends, true);
+            if rounded_error < best_error - EPSILON
+                && error(ends, false) < initial_error - EPSILON
+                && score(colors, ends, false).indices == indices
+            {
+                best = ends;
+                best_error = rounded_error;
+            }
+        }
+    }
+    block[8..10].copy_from_slice(&best[0].to_le_bytes());
+    block[10..12].copy_from_slice(&best[1].to_le_bytes());
 }
 
 fn refine_black_endpoint_fit(colors: &[[f64; 3]; 16], block: &mut [u8; 16]) {
