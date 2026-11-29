@@ -178,13 +178,20 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
             )?,
         );
     }
+    let mut tactic_pointer_end = binary.relocations.len();
     for (index, tactic) in tactics.into_iter().enumerate() {
-        write_tactic(
-            tactic,
-            tactics_start + index * TACTIC_SIZE,
-            &mut binary,
-            &mut data,
-        )?;
+        let offset = tactics_start + index * TACTIC_SIZE;
+        let relocation_start = binary.relocations.len();
+        write_tactic(tactic, offset, &mut binary, &mut data)?;
+        // EA emits the entire tactic array's direct pointers before the
+        // relocations inside its waypoint strings and team templates.
+        let direct_pointers = binary.relocations[relocation_start..]
+            .iter()
+            .take_while(|&&pointer| (pointer as usize) < offset + TACTIC_SIZE)
+            .count();
+        binary.relocations[tactic_pointer_end..relocation_start + direct_pointers]
+            .rotate_right(direct_pointers);
+        tactic_pointer_end += direct_pointers;
     }
     let heuristic_relocation = binary.relocations.len();
     let mut types = write_heuristics(heuristic, 4, &mut binary)?;
