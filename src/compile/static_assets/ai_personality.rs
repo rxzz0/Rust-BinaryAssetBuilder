@@ -217,7 +217,7 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
                     }
                     "Sound" => {
                         secondary = super::game_object::audio_reference(
-                            attr.value(),
+                            reference_name(attr.value()),
                             path,
                             &mut data.references,
                             &mut data.reference_types,

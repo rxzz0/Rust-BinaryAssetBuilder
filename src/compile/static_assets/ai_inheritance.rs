@@ -247,6 +247,13 @@ impl Element {
         add_defaults(self, defaults);
         let mut ordinal = 0;
         for child in &mut self.children {
+            if child.name == "FeedbackEntry" {
+                for (name, value) in &mut child.attributes {
+                    if matches!(name.as_str(), "EvaEvent" | "Sound") {
+                        index_reference(value, &mut ordinal);
+                    }
+                }
+            }
             let reference = match child.name.as_str() {
                 "Side" => Some(&mut child.text),
                 "PowerChoice" => child.reference_attribute("PlayerPower"),
@@ -259,9 +266,8 @@ impl Element {
                 ),
                 _ => None,
             };
-            if let Some(value) = reference.filter(|value| !value.trim().is_empty()) {
-                *value = format!("{}\\{ordinal}", reference_name(value.trim()));
-                ordinal += 1;
+            if let Some(value) = reference {
+                index_reference(value, &mut ordinal);
             }
         }
         Ok(())
@@ -304,6 +310,13 @@ impl Element {
 
 type Defaults = Vec<(&'static str, Vec<(String, String)>)>;
 
+fn index_reference(value: &mut String, ordinal: &mut usize) {
+    if !value.trim().is_empty() {
+        *value = format!("{}\\{ordinal}", reference_name(value.trim()));
+        *ordinal += 1;
+    }
+}
+
 fn schema_defaults() -> Defaults {
     const PERSONALITY_SCHEMA: &str =
         include_str!("../../../schemas/ra3/xsd/SkirmishAI/AssetTypeAIPersonalityDefinition.xsd");
@@ -327,6 +340,7 @@ fn schema_defaults() -> Defaults {
         ("BuildState", "AIBuildState", PERSONALITY_SCHEMA),
         ("SpecificUnitCap", "AISpecificUnitCap", PERSONALITY_SCHEMA),
         ("UnitModifier", "AIUnitBuilderModifier", PERSONALITY_SCHEMA),
+        ("FeedbackEntry", "AIStateFeedbackEntry", PERSONALITY_SCHEMA),
         (
             "PathToTargetHeuristic",
             "AIStatePathToTargetHeuristic",

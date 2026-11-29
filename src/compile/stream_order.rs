@@ -23,7 +23,7 @@ pub(super) fn stable_order(
             let (kind, name) = assets[index].name.split_once(':').expect("asset name");
             (
                 counts.get(kind).copied().unwrap_or(0),
-                kind,
+                kind.to_ascii_lowercase(),
                 asset_name_order(name),
             )
         });
