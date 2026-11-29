@@ -320,7 +320,7 @@ impl Compiler<'_> {
         };
         let (header, inherited_path) =
             self.resolve_music_event_header(header_source, header_value)?;
-        let mut xml = format!("<PathMusicEvent xmlns=\"{SAGE_NS}\"");
+        let mut xml = String::from("<PathMusicEvent");
         for attribute in parent.attributes() {
             let name = attribute.name();
             let inherited = if name == EVENT_HEADER {
@@ -343,6 +343,8 @@ impl Compiler<'_> {
         }) {
             append_attribute(&mut xml, attribute.name(), attribute.value());
         }
+        // The inherited element receives its namespace after the merged attributes.
+        append_attribute(&mut xml, "xmlns", SAGE_NS);
         xml.push_str(" />");
         Ok(Some((xml, header)))
     }

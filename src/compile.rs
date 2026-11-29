@@ -260,6 +260,7 @@ fn compile_with_source_references(
         local_assets: HashSet::new(),
         asset_document: None,
         assets: Vec::new(),
+        shadowed_custom_data: Vec::new(),
         tentative: HashMap::new(),
         map_all_includes: HashMap::new(),
         map_source: map_root.map(|_| resolved_input.clone()),
@@ -485,6 +486,7 @@ struct Compiler<'a> {
     local_assets: HashSet<AssetId>,
     asset_document: Option<usize>,
     assets: Vec<CompiledAsset>,
+    shadowed_custom_data: Vec<(String, CustomData)>,
     tentative: HashMap<AssetId, Vec<TentativeAsset>>,
     map_all_includes: HashMap<PathBuf, Vec<PathBuf>>,
     map_source: Option<PathBuf>,
@@ -548,6 +550,19 @@ struct CompiledAsset {
     custom_data: Option<CustomData>,
     tokenized: bool,
     sort_order: u8,
+}
+
+impl CompiledAsset {
+    fn into_custom_data(self) -> Option<(String, CustomData)> {
+        let data = self.custom_data?;
+        Some((
+            format!(
+                "{:08x}.{:08x}.{:08x}.{:08x}.cdata",
+                self.id.type_id, self.type_hash, self.id.instance_id, self.instance_hash
+            ),
+            data,
+        ))
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -912,9 +927,15 @@ impl Compiler<'_> {
             }
             if let Some((index, previous_order)) = self.static_asset_locations.get_mut(&asset.id) {
                 // An including document wins over descendants. The first sibling wins.
-                if document_order < *previous_order {
-                    self.assets[*index] = asset;
+                let shadowed = if document_order < *previous_order {
                     *previous_order = document_order;
+                    std::mem::replace(&mut self.assets[*index], asset)
+                } else {
+                    asset
+                };
+                // EA writes custom data for both definitions before choosing the linked record.
+                if let Some(data) = shadowed.into_custom_data() {
+                    self.shadowed_custom_data.push(data);
                 }
                 return Ok(());
             }
@@ -1875,23 +1896,19 @@ impl Compiler<'_> {
         if let Some(log) = &self.log {
             log.complete();
         }
-        let custom_data = self
+        let mut custom_data: Vec<_> = self
             .assets
             .into_iter()
-            .filter_map(|asset| {
-                let data = asset.custom_data?;
-                Some((
-                    format!(
-                        "{:08x}.{:08x}.{:08x}.{:08x}.cdata",
-                        asset.id.type_id,
-                        asset.type_hash,
-                        asset.id.instance_id,
-                        asset.instance_hash
-                    ),
-                    data,
-                ))
-            })
+            .filter_map(CompiledAsset::into_custom_data)
             .collect();
+        if !self.shadowed_custom_data.is_empty() {
+            let mut names: HashSet<_> = custom_data.iter().map(|(name, _)| name.clone()).collect();
+            custom_data.extend(
+                self.shadowed_custom_data
+                    .into_iter()
+                    .filter(|(name, _)| names.insert(name.clone())),
+            );
+        }
         if self.source_references.is_some() {
             self.external_ids.extend(self.ids);
         }

@@ -3305,6 +3305,53 @@ fn game_object_duplicate_precedence_matches_ea() {
 }
 
 #[test]
+fn audio_file_duplicate_definitions_retain_distinct_sidecars() {
+    let root = scratch_root();
+    let source = include_bytes!("fixtures/audio-pcm/audio-file-probe.wav");
+    fs::write(root.join("MiXeD.wav"), source).unwrap();
+    let declaration = |body: &str| {
+        format!(r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">{body}</AssetDeclaration>"#)
+    };
+    let default = r#"<AudioFile id="Voice" File="MiXeD.wav"/>"#;
+    fs::write(root.join("first.xml"), declaration(default)).unwrap();
+    fs::write(root.join("same.xml"), declaration(default)).unwrap();
+    fs::write(
+        root.join("second.xml"),
+        declaration(
+            r#"<AudioFile id="Voice" File="MiXeD.wav" SubtitleStringName="DIALOGEVENT:KeepCase"/>"#,
+        ),
+    )
+    .unwrap();
+    let entry = root.join("mod.xml");
+    fs::write(
+        &entry,
+        declaration(
+            r#"<Includes>
+                <Include type="all" source="first.xml"/>
+                <Include type="all" source="same.xml"/>
+                <Include type="all" source="second.xml"/>
+            </Includes>"#,
+        ),
+    )
+    .unwrap();
+
+    let stream = compile_static(&entry, &root, &root).unwrap();
+    let manifest = Manifest::parse(&stream.manifest).unwrap();
+    assert_eq!(manifest.assets.len(), 1);
+    assert_eq!(manifest.assets[0].source_file_name, b"DATA:first.xml");
+    assert_eq!(stream.custom_data.len(), 2);
+    assert_ne!(stream.custom_data[0].0, stream.custom_data[1].0);
+    assert!(
+        stream
+            .files
+            .bin
+            .windows(b"DIALOGEVENT:mixedSubTitle\0".len())
+            .any(|bytes| bytes == b"DIALOGEVENT:mixedSubTitle\0")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn static_asset_duplicate_precedence_matches_ea() {
     let root = scratch_root();
     let declaration = |body: &str| {

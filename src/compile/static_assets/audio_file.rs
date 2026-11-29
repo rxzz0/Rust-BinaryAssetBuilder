@@ -199,7 +199,7 @@ impl AudioFileInput {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| invalid(&file, "invalid WAV file name"))?;
-        let default_subtitle = format!("DIALOGEVENT:{file_stem}SubTitle");
+        let default_subtitle = format!("DIALOGEVENT:{}SubTitle", file_stem.to_ascii_lowercase());
         data.string(4, subtitle.as_deref().unwrap_or(&default_subtitle))?;
         data.word(0xc, frames);
         data.word(0x10, u32::from(wave.rate));

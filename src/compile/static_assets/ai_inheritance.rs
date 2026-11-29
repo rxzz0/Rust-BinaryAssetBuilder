@@ -273,9 +273,6 @@ impl Element {
     fn write_xml(&self, xml: &mut String, root: bool) {
         xml.push('<');
         xml.push_str(&self.name);
-        if root && self.name != MICRO {
-            xml.push_str(" xmlns=\"uri:ea.com:eala:asset\"");
-        }
         for (name, value) in &self.attributes {
             xml.push(' ');
             xml.push_str(name);
@@ -283,7 +280,7 @@ impl Element {
             escape_xml(value, true, xml);
             xml.push('"');
         }
-        if root && self.name == MICRO {
+        if root {
             xml.push_str(" xmlns=\"uri:ea.com:eala:asset\"");
         }
         if self.children.is_empty() && self.text.is_empty() {
