@@ -22,6 +22,74 @@ fn scratch_root() -> PathBuf {
 }
 
 #[test]
+fn sdk_static_worldbuilder_warnings_follow_art_placeholders() {
+    let root = scratch_root();
+    let input = root.join("Mods/Test/Data/Mod.xml");
+    let art = root.join("Art/EX");
+    let built = root.join("builtmods");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    fs::create_dir_all(&art).unwrap();
+    fs::create_dir_all(&built).unwrap();
+    fs::write(art.join("pLaCeHoLdEr.TGA"), []).unwrap();
+    fs::write(art.join("ArchiveOnly.w3x"), []).unwrap();
+    let stock = root.join("Stock.xml");
+    fs::write(
+        &stock,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <Texture id="ArchiveOnly" File="Stock.dds"/>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Stock.dds"),
+        include_bytes!("fixtures/on-demand-texture/probe-rgba.dds"),
+    )
+    .unwrap();
+    fs::write(
+        built.join("worldbuilder.manifest"),
+        compile_static(&stock, &root, &root).unwrap().manifest,
+    )
+    .unwrap();
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <PackedTextureImage id="Present" Texture="Placeholder">
+                <Dimensions x="4" y="4"/><Coords x="0" y="0"/><TextureDimensions x="4" y="4"/>
+            </PackedTextureImage>
+            <PackedTextureImage id="Absent" Texture="ArchiveOnly">
+                <Dimensions x="4" y="4"/><Coords x="0" y="0"/><TextureDimensions x="4" y="4"/>
+            </PackedTextureImage>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let compile = || {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
+            .arg("compile-static-sdk")
+            .arg(&input)
+            .arg("--sdk-root")
+            .arg(&root)
+            .arg("--output")
+            .arg(&built)
+            .env_remove("BAB_NO_WARNINGS")
+            .output()
+            .unwrap();
+        let warnings = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{warnings}");
+        warnings
+    };
+    let warnings = compile();
+    assert!(!warnings.contains("Texture:Placeholder"), "{warnings}");
+    assert!(warnings.contains("Texture:ArchiveOnly"), "{warnings}");
+    let stream = built.join("mods/test/data/mod.manifest");
+    let prior = fs::read(&stream).unwrap();
+    fs::rename(&art, root.join("RemovedArt")).unwrap();
+    let warnings = compile();
+    assert!(warnings.contains("Texture:Placeholder"), "{warnings}");
+    assert_eq!(fs::read(&stream).unwrap(), prior);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn apt_ui_preserves_dds_with_optional_resize_setting() {
     use binary_asset_builder::compile::compile_apt_ui;
 

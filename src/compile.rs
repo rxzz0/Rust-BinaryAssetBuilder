@@ -588,6 +588,49 @@ const AUDIO_ASSET_TYPE: u32 = 0x4053_c714;
 pub(crate) const RENDER_ASSET_TYPE: u32 = 0xb22f_87c9;
 const RENDER_ASSET_SUBTYPES: &[&str] = &["W3DContainer", "W3DMesh", "W3DCollisionBox"];
 
+fn sdk_art_ids(root: &Path) -> io::Result<HashSet<AssetId>> {
+    let mut ids = HashSet::new();
+    let mut directories = vec![root.join("Art")];
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                directories.push(entry.path());
+                continue;
+            }
+            let path = entry.path();
+            let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let types: &[&str] = match extension.to_ascii_lowercase().as_str() {
+                "w3x" => &[
+                    "W3DContainer",
+                    "W3DMesh",
+                    "W3DCollisionBox",
+                    "W3DHierarchy",
+                    "W3DAnimation",
+                ],
+                "dds" | "tga" => &["Texture", "OnDemandTexture"],
+                _ => continue,
+            };
+            let Some(name) = path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let instance_id = fast_hash(name.to_ascii_lowercase().as_bytes());
+            ids.extend(types.iter().map(|kind| AssetId {
+                type_id: fast_hash(kind.as_bytes()),
+                instance_id,
+            }));
+        }
+    }
+    Ok(ids)
+}
+
 pub(crate) fn stock_render_reference(
     id: AssetId,
     contains: impl Fn(&AssetId) -> bool,
@@ -1655,6 +1698,12 @@ impl Compiler<'_> {
             .map(|asset| (asset.id, asset))
             .collect();
         let worldbuilder_ids: HashSet<_> = worldbuilder_by_id.keys().copied().collect();
+        let warning_art_ids =
+            if self.reference_mode == ReferenceMode::SdkStatic && warnings_enabled() {
+                Some(sdk_art_ids(&self.root)?)
+            } else {
+                None
+            };
         if self.reference_mode == ReferenceMode::Implicit
             && self
                 .assets
@@ -1703,6 +1752,13 @@ impl Compiler<'_> {
                     resolved.push(local);
                     continue;
                 }
+                if let Some(art_ids) = &warning_art_ids
+                    && reference.external_id(&self.external_ids).is_none()
+                    && reference.external_id(art_ids).is_none()
+                    && deferred.insert(reference.declared_id())
+                {
+                    self.warn_missing_reference(asset, reference);
+                }
                 let Some(external) = reference
                     .external_id(&self.external_ids)
                     .or_else(|| {
@@ -1729,9 +1785,6 @@ impl Compiler<'_> {
                     ) {
                         let id = reference.declared_id();
                         resolved.push(id);
-                        if self.reference_mode == ReferenceMode::SdkStatic && deferred.insert(id) {
-                            self.warn_missing_reference(asset, reference);
-                        }
                         continue;
                     }
                     // Map placements can reference assets supplied by the game's active streams.
