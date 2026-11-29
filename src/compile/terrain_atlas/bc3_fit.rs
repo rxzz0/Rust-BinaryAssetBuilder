@@ -68,6 +68,33 @@ pub(super) fn fit_rgb(colors: &[[f64; 3]; 16], block: &mut [u8; 16]) {
             write_rgb(score(colors, best.endpoints, false), block);
         }
     }
+    refine_black_endpoint_fit(colors, block);
+}
+
+fn refine_black_endpoint_fit(colors: &[[f64; 3]; 16], block: &mut [u8; 16]) {
+    let [high, low] = rgb_endpoints(block);
+    if low != 0 || high == 0 || !colors.contains(&[0.0; 3]) {
+        return;
+    }
+    // At a black atlas edge, adjust the other endpoint while keeping the
+    // texels assigned to the same positions on the ramp.
+    let mut best = score(colors, [high, low], true);
+    let initial_error = score(colors, [high, low], false).error;
+    for channel in 0..3 {
+        for adjustment in [1, -1] {
+            let endpoint = adjust_channel(high, channel, adjustment);
+            let candidate = score(colors, [endpoint, low], true);
+            if candidate.error < best.error - EPSILON
+                && score(colors, [endpoint, low], false).error < initial_error - EPSILON
+            {
+                best = candidate;
+            }
+        }
+    }
+    let best = score(colors, best.endpoints, false);
+    if best.indices.to_le_bytes() == block[12..] {
+        block[8..10].copy_from_slice(&best.endpoints[0].to_le_bytes());
+    }
 }
 
 fn rgb_endpoints(block: &[u8; 16]) -> [u16; 2] {
