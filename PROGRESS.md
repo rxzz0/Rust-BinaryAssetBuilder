@@ -18,6 +18,8 @@
 
 ## Checkpoints
 
+- Checkpoint 613 — Configured EALAModStudio.exe to use .NET 4 after the legacy CLR continued to crash during startup. Verified a normal desktop launch with the installed script, custom build options and Build Log tab. Added the application configuration to the SDK and tester folder.
+
 - Checkpoint 612 — Fixed the Mod Studio logging script's .NET 2.0 compatibility. The legacy compiler rejects the previous three-argument Path.Combine call and compiles the corrected SDK script. Updated the working SDK and tester copies.
 
 - Checkpoint 611 — Added automatic Mod Studio build logs under the SDK's `buildlogs` folder. Rust and EA each retain three logs with the options at the top and success or failure in the filename. Verified x86 Mod Studio output capture, both outcomes, retention, and interrupted-log recovery for the bundled and installed scripts. Updated the working SDK and tester copies.
