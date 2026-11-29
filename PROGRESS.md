@@ -17,6 +17,8 @@
 
 ## Checkpoints
 
+- Checkpoint 579 — Rebuilt the supplied Reborn AlliedCommandCenter.xml in EA and Rust with SDK includes. Both produce hash `ea6db02b` and identical payload, import and relocation chunks. The latest saved Rust manifest has the same hash. The saved EA full build records `32e2666b`. Request a fresh raw EA Step 6 manifest from the same Reborn checkout before changing this asset's encoder. No compiler change.
+
 - Checkpoint 578 — The refreshed raw GenEvo manifest matches every EA reference list, confirming all 175 WorldBuilder fixes on the full mod. The 128 instance hashes and two names still differ. Archived the new manifest and Armor.xml in `target/genevo578`. All 12 affected armor templates use define expressions. Exact EA reproduction awaits the mod's `GenEvo_GlobalDefines.xml` and any mod-local inputs it includes.
 
 - Checkpoint 577 — Step 6 retains the declared render type for stock WorldBuilder references while still recognizing the stock model. Fix Assets resolves those references to concrete types before adding dependencies. The paired EXSOVIETSHELL probe matched all four raw files, and the real stock archive test added five dependencies. All 462 Windows tests, formatting and strict Clippy passed. Installed and verified both release copies (SHA-256 `BDFD4310E6C3DD0E86A68822BF4892ADE69D731385B71CFB1A1A827CE177AE77`). Five-hour usage was 100%.
