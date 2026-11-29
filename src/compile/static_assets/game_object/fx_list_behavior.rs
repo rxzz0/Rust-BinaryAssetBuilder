@@ -69,7 +69,6 @@ pub(super) fn encode(
     let start = data.allocate(pointer, 0x3c)?;
     data.word(start, KIND);
     data.word(start + 4, hash_name(required(node, "id", path)?));
-    let die = encode_die_mux(die, start + 8, data)?;
     let count = start + 0x34;
     let first = data.list(count, events.len(), EVENT_SIZE)?;
     let mut items = Vec::with_capacity(events.len());
@@ -78,6 +77,7 @@ pub(super) fn encode(
         let table = encode_event(event, offset, data, references, reference_types)?;
         items.push((0, Target::Table(table)));
     }
+    let die = encode_die_mux(die, start + 8, data)?;
     let module = Table::record(vec![
         Entry::new(0x19b0_42a0, 0x23e6_50b8, Target::Data(start)),
         Entry::new(0x8cdc_9898, 0xbdf0_7965, Target::Data(start + 4)),

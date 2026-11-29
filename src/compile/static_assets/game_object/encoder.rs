@@ -323,6 +323,7 @@ pub(in crate::compile::static_assets) fn compile(
                     "InvisibilitySpecialPower" => &[0x1d0],
                     "RefundDie" => &[0x3c, 0x44],
                     "AssembleStructureSpecialAbilityUpdate" => &[0xfc],
+                    "FXListBehavior" => &[0x38, 0xc, 0x10, 0x14],
                     _ => &[],
                 };
                 if !early_fields.is_empty() {
