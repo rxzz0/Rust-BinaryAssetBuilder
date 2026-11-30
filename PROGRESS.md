@@ -4,7 +4,7 @@
 
 - **Tester handoff.** Keep the project-root `tester` folder current. Replace the executable and Mod Studio script in place whenever verified replacements are ready. Remove superseded tester packages and retain only active probes.
 
-- **Map build parity (deferred).** Rust rebuilt all 28 Surge maps. All 27 maps that the original EA compiler rebuilt have the same asset IDs and order in Rust, and every paired map has different compiled bytes. Across 43,811 paired asset records, 1,530 binary, 116 relocation and two import chunks differ. EA could not rebuild Los Angeles because it reported missing source XML for `BaseCivilianStructure` inheritance. Resume the map audit from `target/surge-full-615/maps-asset-details.txt`.
+- **Map build parity (deferred).** All 28 Surge maps have fresh EA and Rust outputs, including the isolated EA Los Angeles rebuild in checkpoint 616. All 28 match in asset IDs and order and differ in compiled bytes. Across 45,844 paired asset records, 1,605 binary, 119 relocation and two import chunks differ. Resume the map audit from `target/surge-full-615/maps-asset-details.txt` and `target/surge-full-615/los-angeles-comparison.txt`.
 
 - **Surge stream parity.** The fresh static mod stream matches EA across all 3,879 assets before and after merge and fix. The packaged `streams.big` differs in the credits text encoding inside the camera-settings stream and the `DATA:./mods` path prefix in three AptUI manifests. See `target/surge-full-615/static-root-causes.txt`.
 
@@ -19,6 +19,8 @@
 - **Native audio feature gaps.** The WAV compiler supports PCM and XAS, rejects sample-rate conversion, and does not encode EALAYER3 from WAV. Precompiled EALAYER3 assets can be merged.
 
 ## Checkpoints
+
+- Checkpoint 616 — Confirmed the EA Los Angeles inheritance failure came from loading `BaseCivilianStructure.xml` through two spellings of the same SDK path. Replacing only `./SageXml` in the EA data search path with the absolute SDK path made the original map compile and pass the original post-processing tools. EA and Rust agree on all 2,033 asset IDs and their order. The map still has 75 binary and three relocation chunk differences. The checkpoint 615 archive comparison used the earlier partial EA map set. No compiler or SDK changes.
 
 - Checkpoint 615 — Rebuilt Surge cleanly with EA and Rust and compared both static and force-rebuilt map output. The static stream matches across all four linked files and all 3,879 assets. `streams.big` matches on 1,354 of 1,358 entries. In `misc.big`, 1,254 common entries match and 108 differ. The five Rust-only entries come from Los Angeles, where EA reported an inheritance error. The common entries retain the same order. Archive hashes and per-map results are in `target/surge-full-615/final-comparison.txt`. No compiler change.
 
