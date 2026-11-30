@@ -709,6 +709,16 @@ mod tests {
     }
 
     #[test]
+    fn bc3_base_alpha_preserves_ea_midpoint_precision() {
+        let alpha = [
+            15, 24, 18, 17, 23, 17, 16, 15, 16, 26, 26, 23, 14, 21, 21, 22,
+        ];
+        let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
+        bc3_fit::fit_base_alpha(&alpha, &mut block);
+        assert_eq!(&block[..8], &[26, 14, 87, 61, 255, 7, 22, 114]);
+    }
+
+    #[test]
     fn bc3_fits_fractional_mip_alpha_before_rounding_endpoints() {
         let mut samples = [33.0, 34.0, 33.0, 30.0].repeat(4);
         samples[12..].copy_from_slice(&[28.875, 29.75, 28.875, 26.25]);
