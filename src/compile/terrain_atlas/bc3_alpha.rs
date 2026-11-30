@@ -2,6 +2,7 @@ const EIGHT_INDICES: [usize; 8] = [1, 0, 7, 6, 5, 4, 3, 2];
 
 pub(super) fn encode(samples: &[f64; 16], block: &mut [u8; 16]) {
     if samples[1..].iter().all(|&sample| sample == samples[0]) {
+        write_solid((samples[0] * 255.0).round() as u8, block);
         return;
     }
 
@@ -68,11 +69,19 @@ pub(super) fn encode(samples: &[f64; 16], block: &mut [u8; 16]) {
         }
         if error < best_error {
             best_error = error;
+            if low == high {
+                write_solid(low, block);
+                continue;
+            }
             let endpoints = if count == 8 { [high, low] } else { [low, high] };
             block[..2].copy_from_slice(&endpoints);
             block[2..8].copy_from_slice(&indices.to_le_bytes()[..6]);
         }
     }
+}
+
+fn write_solid(alpha: u8, block: &mut [u8; 16]) {
+    block[..8].copy_from_slice(&[alpha, alpha.saturating_add(1), 0, 0, 0, 0, 0, 0]);
 }
 
 fn fit_endpoints(samples: &[f64], steps: usize) -> [f64; 2] {

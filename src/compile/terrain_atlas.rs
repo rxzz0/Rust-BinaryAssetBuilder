@@ -203,36 +203,30 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
         let (mip_width, mip_height) = (width / scale, height / scale);
         if bc3 {
             let mip = (level != 0).then(|| {
-                triangle_mip(&pixels, width, height, scale, |pixel, divisor| {
+                let colors = triangle_mip(&pixels, width, height, scale, |pixel, divisor| {
                     let rounded = pixel.map(|value| ((value + divisor / 2) / divisor) as u8);
                     (
                         rounded,
                         std::array::from_fn::<_, 3, _>(|i| {
                             (f64::from(pixel[i]) / f64::from(divisor)) as f32
                         }),
-                        f64::from(pixel[3]) / f64::from(divisor),
                     )
-                })
+                });
+                let alpha = filtered_triangle(&pixels, width, height, scale, |pixel| {
+                    [f32::from(pixel[3]) / 255.0]
+                });
+                (colors, alpha)
             });
             for y in (0..mip_height).step_by(4) {
                 for x in (0..mip_width).step_by(4) {
                     let index = |i: usize| (y + i / 4) * mip_width + x + i % 4;
-                    let block = if let Some(mip) = &mip {
+                    let block = if let Some((mip, alpha)) = &mip {
                         let samples: [_; 16] = std::array::from_fn(|i| mip[index(i)]);
-                        let rounded = samples.map(|(pixel, _, _)| pixel);
-                        let colors = samples.map(|(_, rgb, _)| rgb.map(f64::from));
+                        let rounded = samples.map(|(pixel, _)| pixel);
+                        let colors = samples.map(|(_, rgb)| rgb.map(f64::from));
                         let mut block = encode_terrain_bc3(&rounded, &colors);
-                        let alpha = samples.map(|(_, _, alpha)| alpha);
-                        fit_filtered_alpha(&alpha, &mut block, |i| {
-                            if level == 1 {
-                                triangle_half_alpha(&pixels, width, height, x + i % 4, y + i / 4)
-                            } else {
-                                alpha[i]
-                            }
-                        });
-                        if !bc3_fit::fit_alpha_extremes(&alpha, &mut block) {
-                            bc3_fit::fit_wide_alpha(&alpha, &mut block);
-                        }
+                        let alpha = std::array::from_fn(|i| f64::from(alpha[index(i)][0]));
+                        bc3_alpha::encode(&alpha, &mut block);
                         block
                     } else {
                         let pixels = std::array::from_fn(|i| pixels[index(i)]);
@@ -250,7 +244,7 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                 out.extend(normal_word(pixel.map(u32::from), 1).to_le_bytes());
             }
         } else {
-            let mip = triangle_mip(&pixels, width, height, scale, normal_word);
+            let mip = normal_mip(&pixels, width, height, scale);
             for word in mip {
                 out.extend(word.to_le_bytes());
             }
@@ -272,10 +266,84 @@ fn encode_terrain_bc3(pixels: &[Pixel; 16], colors: &[[f64; 3]; 16]) -> [u8; 16]
 }
 
 fn normal_word([b, g, r, _]: [u32; 4], divisor: u32) -> u16 {
-    // EA quantizes directly from the filtered values into the 5-bit DDS channels.
     let denominator = 255 * divisor;
     let quantize = |value| ((31 * value + denominator / 2) / denominator) as u16;
     quantize(r) << 10 | quantize(g) << 5 | quantize(b)
+}
+
+fn triangle_taps(index: usize, extent: usize, scale: usize) -> (usize, std::ops::Range<usize>) {
+    let origin = index * scale;
+    let first = origin.saturating_sub(scale / 2);
+    let skipped = (scale / 2).saturating_sub(origin);
+    let end = (skipped + extent - first).min(scale * 2);
+    (first, skipped..end)
+}
+
+fn triangle_weight(position: usize, scale: usize) -> u32 {
+    (2 * position.min(scale * 2 - 1 - position) + 1) as u32
+}
+
+fn normal_mip(pixels: &[Pixel], width: usize, height: usize, scale: usize) -> Vec<u16> {
+    filtered_triangle(pixels, width, height, scale, |[b, g, r, _]| {
+        [b, g, r].map(|channel| f32::from(channel) / 255.0)
+    })
+    .into_iter()
+    .map(|channels| {
+        let [b, g, r] = channels.map(|channel| (f64::from(channel) * 31.0).round() as u16);
+        r << 10 | g << 5 | b
+    })
+    .collect()
+}
+
+fn filtered_triangle<const N: usize>(
+    pixels: &[Pixel],
+    width: usize,
+    height: usize,
+    scale: usize,
+    sample: impl Fn(Pixel) -> [f32; N],
+) -> Vec<[f32; N]> {
+    let (mip_width, mip_height) = (width / scale, height / scale);
+    let kernel = |index: usize, extent: usize| {
+        let (first, taps) = triangle_taps(index, extent, scale);
+        let center = scale - taps.start;
+        let divisor = f64::from(taps.clone().map(|i| triangle_weight(i, scale)).sum::<u32>());
+        let reciprocal = divisor.recip();
+        let mut weights: Vec<_> = taps
+            .map(|i| f64::from(triangle_weight(i, scale)) * reciprocal)
+            .collect();
+        let residue = 1.0 - weights.iter().sum::<f64>();
+        weights[center] += residue;
+        (first, weights)
+    };
+    let columns: Vec<_> = (0..mip_width).map(|x| kernel(x, width)).collect();
+    let mut vertical = vec![[0f32; N]; width];
+    let mut output = Vec::with_capacity(mip_width * mip_height);
+    // EA filters columns first and rounds each accumulated tap to f32.
+    let add = |channel: &mut f32, value: f32, weight: f64| {
+        *channel = (f64::from(*channel) + f64::from(value) * weight) as f32;
+    };
+    for y in 0..mip_height {
+        vertical.fill([0.0; N]);
+        let (first, weights) = kernel(y, height);
+        for (offset, weight) in weights.into_iter().enumerate() {
+            let row = (first + offset) * width;
+            for (channels, &pixel) in vertical.iter_mut().zip(&pixels[row..row + width]) {
+                for (channel, value) in channels.iter_mut().zip(sample(pixel)) {
+                    add(channel, value, weight);
+                }
+            }
+        }
+        for (first, weights) in &columns {
+            let mut channels = [0.0; N];
+            for (sample, &weight) in vertical[*first..].iter().zip(weights) {
+                for (channel, value) in channels.iter_mut().zip(sample) {
+                    add(channel, *value, weight);
+                }
+            }
+            output.push(channels);
+        }
+    }
+    output
 }
 
 fn triangle_mip<T>(
@@ -286,15 +354,10 @@ fn triangle_mip<T>(
     convert: impl Fn([u32; 4], u32) -> T,
 ) -> Vec<T> {
     let (mip_width, mip_height) = (width / scale, height / scale);
-    let weights: Vec<_> = (0..scale * 2)
-        .map(|i| (2 * i.min(scale * 2 - 1 - i) + 1) as u32)
-        .collect();
+    let weights: Vec<_> = (0..scale * 2).map(|i| triangle_weight(i, scale)).collect();
     let taps = |index: usize, extent: usize| {
-        let origin = index * scale;
-        let first = origin.saturating_sub(scale / 2);
-        let skipped = (scale / 2).saturating_sub(origin);
-        let end = (skipped + extent - first).min(weights.len());
-        (first, &weights[skipped..end])
+        let (first, taps) = triangle_taps(index, extent, scale);
+        (first, &weights[taps])
     };
     let columns: Vec<_> = (0..mip_width)
         .map(|x| {
@@ -333,32 +396,6 @@ fn triangle_mip<T>(
         }
     }
     output
-}
-
-fn triangle_half_alpha(pixels: &[Pixel], width: usize, height: usize, x: usize, y: usize) -> f64 {
-    fn filter(index: usize, extent: usize, sample: impl Fn(usize) -> f32) -> f32 {
-        const WEIGHTS: [f64; 4] = [1.0, 3.0, 3.0, 1.0];
-        let origin = 2 * index;
-        let first = origin.saturating_sub(1);
-        let skipped = usize::from(origin == 0);
-        let weights = &WEIGHTS[skipped..(skipped + extent - first).min(WEIGHTS.len())];
-        let divisor: f64 = weights.iter().sum();
-        weights
-            .iter()
-            .enumerate()
-            .fold(0.0, |sum, (offset, weight)| {
-                // Store each accumulated sample at single precision, with
-                // the multiplication and addition evaluated before rounding.
-                (f64::from(sample(first + offset)) * (weight / divisor) + f64::from(sum)) as f32
-            })
-    }
-
-    let alpha = filter(y, height, |row| {
-        filter(x, width, |column| {
-            f32::from(pixels[row * width + column][3]) / 255.0
-        })
-    });
-    f64::from(alpha) * 255.0
 }
 
 fn normalize_alpha(alpha: u8) -> f64 {
@@ -460,95 +497,6 @@ pub(super) fn encode_bc3(pixels: &[Pixel; 16]) -> [u8; 16] {
         block[12..].copy_from_slice(&color_indices.to_le_bytes());
     }
     block
-}
-
-fn fit_filtered_alpha(
-    samples: &[f64; 16],
-    block: &mut [u8; 16],
-    midpoint_sample: impl Fn(usize) -> f64,
-) {
-    let high = samples.iter().copied().fold(0.0, f64::max);
-    let low = samples.iter().copied().fold(255.0, f64::min);
-    let span = high - low;
-    if span == 0.0 || span > 8.0 || samples.iter().all(|sample| sample.fract() == 0.0) {
-        return;
-    }
-
-    // Use the fractional samples to assign the ramp positions, then refit
-    // its endpoints by least squares before quantizing them to bytes.
-    let positions = samples.map(|alpha| (7.0 * (high - alpha) / span).round() as u8);
-    let mean_position = positions.iter().map(|&p| f64::from(p)).sum::<f64>() / 16.0;
-    let mean_alpha = samples.iter().sum::<f64>() / 16.0;
-    let (mut variance, mut covariance) = (0.0, 0.0);
-    for (&position, &sample) in positions.iter().zip(samples) {
-        let offset = f64::from(position) - mean_position;
-        variance += offset * offset;
-        covariance += offset * (sample - mean_alpha);
-    }
-    let slope = covariance / variance;
-    let high = (mean_alpha - slope * mean_position).round() as u8;
-    let low = (mean_alpha + slope * (7.0 - mean_position)).round() as u8;
-    if high <= low || block[0] <= block[1] {
-        return;
-    }
-
-    let previous = u64::from_le_bytes(std::array::from_fn(
-        |i| {
-            if i < 6 { block[2 + i] } else { 0 }
-        },
-    ));
-    let (mut fitted, mut rounded_gain, mut fractional_gain) = (0u64, 0.0, 0.0);
-    let alpha_at = |high, low, position| {
-        (f64::from(high) * (7.0 - position) + f64::from(low) * position) / 7.0
-    };
-    for (i, (&position, &sample)) in positions.iter().zip(samples).enumerate() {
-        let old_index = ((previous >> (3 * i)) & 7) as usize;
-        let old = alpha_at(
-            block[0],
-            block[1],
-            f64::from([0, 7, 1, 2, 3, 4, 5, 6][old_index]),
-        );
-        let new = alpha_at(high, low, f64::from(position));
-        rounded_gain += (old.round() - sample).powi(2) - (new.round() - sample).powi(2);
-        fractional_gain += (old - sample).powi(2) - (new - sample).powi(2);
-        fitted |= [0u64, 2, 3, 4, 5, 6, 7, 1][usize::from(position)] << (3 * i);
-    }
-    // When the decoded error ties, a two-cluster fit can still choose a
-    // more representative pair of endpoints for the fractional samples.
-    if rounded_gain > 1e-9
-        || (rounded_gain.abs() <= 1e-9
-            && fractional_gain > 1e-9
-            && positions.iter().all(|&p| p == 0 || p == 7))
-    {
-        block[..2].copy_from_slice(&[high, low]);
-        block[2..8].copy_from_slice(&fitted.to_le_bytes()[..6]);
-    }
-    if span > 7.0 {
-        // A fractional range wider than seven steps needs nearest-sample
-        // assignment against the stored ramp. Midpoint ties use the higher alpha.
-        const RAMP: [u64; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
-        let palette: [f64; 8] =
-            std::array::from_fn(|position| alpha_at(block[0], block[1], position as f64).round());
-        let mut indices = 0;
-        for (i, &sample) in samples.iter().enumerate() {
-            // The exact filter is enough except on a decoded ramp midpoint,
-            // where the original accumulation precision can change the index.
-            let sample = if sample.fract() == 0.5 {
-                midpoint_sample(i)
-            } else {
-                sample
-            };
-            let position = (0..8)
-                .min_by(|&a, &b| {
-                    (sample - palette[a])
-                        .abs()
-                        .total_cmp(&(sample - palette[b]).abs())
-                })
-                .unwrap();
-            indices |= RAMP[position] << (3 * i);
-        }
-        block[2..8].copy_from_slice(&indices.to_le_bytes()[..6]);
-    }
 }
 
 // For each byte that the interpolated ramp can represent exactly, find the
@@ -674,7 +622,7 @@ mod tests {
             [0, 0, 0, 255],
         ];
         let pixels = row.repeat(4);
-        let mip = triangle_mip(&pixels, 4, 4, 2, normal_word);
+        let mip = normal_mip(&pixels, 4, 4, 2);
         assert_eq!(mip[0], 4 << 10);
         assert_eq!(normal_word([61 * 64 + 32, 0, 0, 0], 64), 7);
     }
@@ -745,7 +693,7 @@ mod tests {
         ];
         for (samples, expected) in cases {
             let mut block = encode_bc3(&samples.map(|alpha: f64| [0, 0, 0, alpha.round() as u8]));
-            fit_filtered_alpha(&samples, &mut block, |i| samples[i]);
+            bc3_alpha::encode(&samples.map(|sample| sample / 255.0), &mut block);
             assert_eq!(&block[..8], &expected);
         }
     }
@@ -805,7 +753,7 @@ mod tests {
             253, 254, 255, 0, 253, 254, 255, 0, 254, 255, 0, 1, 254, 255, 0, 1,
         ];
         let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-        bc3_fit::fit_wide_alpha(&alpha.map(f64::from), &mut block);
+        bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
         assert_eq!(&block[..8], &[1, 254, 0xc9, 0x9d, 0xdc, 0xb9, 0x91, 0x1b]);
     }
 
@@ -820,7 +768,7 @@ mod tests {
         ] {
             let alpha: [u8; 16] = std::array::from_fn(|i| alpha[i % 4]);
             let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-            bc3_fit::fit_wide_alpha(&alpha.map(f64::from), &mut block);
+            bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
             assert_eq!(&block[..8], &expected);
         }
     }
