@@ -7,6 +7,7 @@ use super::{
 use roxmltree::Node;
 use std::{io, path::Path};
 
+mod bc3_alpha;
 mod bc3_fit;
 
 const TYPE_HASH: u32 = 0x18e9_13ea;
@@ -237,7 +238,8 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                         let pixels = std::array::from_fn(|i| pixels[index(i)]);
                         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
                         let mut block = encode_terrain_bc3(&pixels, &colors);
-                        bc3_fit::fit_base_alpha(&pixels.map(|pixel| pixel[3]), &mut block);
+                        let alpha = pixels.map(|pixel| normalize_alpha(pixel[3]));
+                        bc3_alpha::encode(&alpha, &mut block);
                         block
                     };
                     out.extend(block);
@@ -357,6 +359,10 @@ fn triangle_half_alpha(pixels: &[Pixel], width: usize, height: usize, x: usize, 
         })
     });
     f64::from(alpha) * 255.0
+}
+
+fn normalize_alpha(alpha: u8) -> f64 {
+    f64::from(f32::from(alpha) / 255.0)
 }
 
 pub(super) fn encode_bc3(pixels: &[Pixel; 16]) -> [u8; 16] {
@@ -704,7 +710,7 @@ mod tests {
             19, 14, 17, 15, 17, 18, 11, 17, 12, 15, 12, 13, 13, 19, 13, 19,
         ];
         let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-        bc3_fit::fit_base_alpha(&alpha, &mut block);
+        bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
         assert_eq!(&block[..8], &[19, 11, 232, 56, 101, 231, 109, 24]);
     }
 
@@ -714,7 +720,7 @@ mod tests {
             15, 24, 18, 17, 23, 17, 16, 15, 16, 26, 26, 23, 14, 21, 21, 22,
         ];
         let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-        bc3_fit::fit_base_alpha(&alpha, &mut block);
+        bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
         assert_eq!(&block[..8], &[26, 14, 87, 61, 255, 7, 22, 114]);
     }
 

@@ -507,48 +507,6 @@ pub(super) fn fit_alpha_extremes(alpha: &[f64; 16], block: &mut [u8; 16]) -> boo
     false
 }
 
-pub(super) fn fit_base_alpha(samples: &[u8; 16], block: &mut [u8; 16]) {
-    if block[0].saturating_sub(block[1]) > 8 {
-        fit_wide_alpha(&samples.map(f64::from), block);
-    }
-    if samples.iter().all(|&alpha| alpha == samples[0]) {
-        return;
-    }
-
-    let [a, b] = [block[0], block[1]].map(f64::from);
-    let six = a <= b;
-    let palette = alpha_palette([a, b], six).map(f64::round);
-    // Visit both endpoints in ascending order and then the interpolants in
-    // ascending order. Equal distances keep the first entry visited.
-    let order: &[usize] = if six {
-        &[0, 1, 2, 3, 4, 5]
-    } else {
-        &[1, 0, 7, 6, 5, 4, 3, 2]
-    };
-    let old = read_alpha_indices(block);
-    let mut indices = 0u64;
-    for (i, &alpha) in samples.iter().enumerate() {
-        let previous = alpha_index(old, i);
-        let index = if six && ((alpha == 0 && previous == 6) || (alpha == 255 && previous == 7)) {
-            previous
-        } else {
-            // EA normalizes each source byte to a float first. Multiplication
-            // in higher precision retains the rounding that decides midpoint ties.
-            let sample = f64::from(f32::from(alpha) / 255.0) * 255.0;
-            *order
-                .iter()
-                .min_by(|&&a, &&b| {
-                    (palette[a] - sample)
-                        .abs()
-                        .total_cmp(&(palette[b] - sample).abs())
-                })
-                .unwrap()
-        };
-        indices |= (index as u64) << (3 * i);
-    }
-    block[2..8].copy_from_slice(&indices.to_le_bytes()[..6]);
-}
-
 #[derive(Clone, Copy)]
 struct AlphaFit {
     endpoints: [f64; 2],
