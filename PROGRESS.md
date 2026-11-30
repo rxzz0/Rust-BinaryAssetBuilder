@@ -6,6 +6,8 @@
 
 - **Map build parity.** All 28 Surge map overrides build with the shared inheritance and include fixes. For the five EA maps rebuilt with decimal-point settings, manifests, imports and relocations match byte for byte, as do 8,733 of 8,745 asset payloads. The remaining payload differences are seven DXT1 textures and the DXT5 color DDS in five terrain atlases. All five normal-map DDS files match. Rebuild the other 23 EA maps with the same locale before using them as references. See `target/dxt-work-624/streams.txt`, `target/dxt-work-624/map-blocks.txt` and `target/surge-full-615/shared-map-textures.txt`.
 
+- **Surge DXT1 parity.** Keep the seven map textures as the current priority. The native diagnostic with EA's observed palette modes leaves 126 mismatched four-color blocks in five Brighton and Russian Village textures and 264 mixed-mode blocks across the two Havana textures. Trace the remaining endpoint candidates and ties against EA before changing the shared compiler. Automatic opaque palette mode selection remains open.
+
 - **Surge stream parity.** The static stream matches EA across all 3,879 assets before and after merge and fix. After the shared text encoding and source-path fixes, the packaged `streams.big` matches EA at SHA-256 `6ec7aaf291cb675c3e6ec69afd78592dd292c651b20ce7fb9653d22cf1954b3b`.
 
 - **Reborn stream parity.** The fresh EA and Rust raw Step 6 manifests and fingerprint reports are identical for all 5,967 assets. Both agree on the Allied Command Center, Japan War Factory command set and Soviet Tesla Wall Hub records. The fresh pair is saved locally in `target/reborn587`. The historical EA manifest remains at `artifacts/reborn-parity/EAmod.manifest`. The tester reported identical SHA-256 hashes for the final EA and Rust `streams.big` after the shared build settings were requested.
@@ -21,6 +23,8 @@
 - **Native audio feature gaps.** The WAV compiler supports PCM and XAS, rejects sample-rate conversion, and does not encode EALAYER3 from WAV. Precompiled EALAYER3 assets can be merged.
 
 ## Checkpoints
+
+- Checkpoint 626 — Compared the seven DXT1 inputs in native mixed, three-color and four-color probes against mode-controlled EA builds. In the fixed four-color probe, assigning selectors against truncated interpolation and fitting four-color endpoints without extrapolation reduced the five Brighton and Russian Village differences from 11,434 blocks in the release to 126. Mixed-mode differences with unchanged Rust logic are 109 and 155 in Havana. Reversing the endpoint search fixed 207 Havana blocks and regressed 23, so the current search remains in place. See `target/dxt1-626/no-extended.txt` and `reverse-compare.txt`. No compiler or SDK change.
 
 - Checkpoint 625 — Traced every Brighton DXT5 block through EA's RGB compressor and verified the instrumented build reproduced both atlas DDS files exactly. Quality mode 0x47 selects among several endpoint searches. Feeding the captured float colors to the current native fit gained 6,657 exact RGB blocks and regressed 1,746, so it remains a diagnostic. See `target/dxt-work-624/rgb-trace.txt` and `exact-rgb.txt`. Release remains checkpoint 624.
 
