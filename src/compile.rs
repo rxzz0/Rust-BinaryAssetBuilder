@@ -266,6 +266,7 @@ fn compile_with_source_references(
         map_all_includes: HashMap::new(),
         map_source: map_root.map(|_| resolved_input.clone()),
         definitions: HashMap::new(),
+        forward_inheritance: HashMap::new(),
         xml_fragments: HashMap::new(),
         game_object_schema,
         music_headers: HashMap::new(),
@@ -288,7 +289,7 @@ fn compile_with_source_references(
             compiler.map_mod_ids = std::mem::take(&mut compiler.external_ids);
         }
     }
-    let traversal = compiler.read_document(&resolved_input, false, false);
+    let traversal = compiler.read_document(&resolved_input, false, false, false);
     while !compiler.pending.is_empty() {
         compiler.commit_pending()?;
     }
@@ -492,6 +493,7 @@ struct Compiler<'a> {
     map_all_includes: HashMap<PathBuf, Vec<PathBuf>>,
     map_source: Option<PathBuf>,
     definitions: HashMap<PathBuf, Rc<Definitions>>,
+    forward_inheritance: HashMap<PathBuf, HashMap<usize, usize>>,
     xml_fragments: HashMap<PathBuf, Rc<str>>,
     game_object_schema: Option<static_assets::game_object::Schema>,
     music_headers: HashMap<PathBuf, static_assets::music::Header>,
@@ -732,13 +734,22 @@ impl Compiler<'_> {
             .is_some_and(|root| path.starts_with(root))
     }
 
-    fn source_name(&self, path: &Path) -> io::Result<Rc<str>> {
+    fn source_name(&self, path: &Path, relative_mods_path: bool) -> io::Result<Rc<str>> {
         if let Some(relative) = sdk_relative_path(path, &self.root, &self.redirects) {
             let relative = relative
                 .to_str()
                 .filter(|name| name.is_ascii())
                 .ok_or_else(|| invalid(path, "source path must be ASCII"))?;
-            return Ok(format!("DATA:{}", relative.replace('\\', "/").to_ascii_lowercase()).into());
+            let prefix = if relative_mods_path {
+                "DATA:./"
+            } else {
+                "DATA:"
+            };
+            return Ok(format!(
+                "{prefix}{}",
+                relative.replace('\\', "/").to_ascii_lowercase()
+            )
+            .into());
         }
         if !self.is_external_map_file(path) {
             return Err(invalid(path, "XML lies outside the data root"));
@@ -753,7 +764,13 @@ impl Compiler<'_> {
         Ok(name.strip_prefix(r"\\?\").unwrap_or(name).into())
     }
 
-    fn read_document(&mut self, path: &Path, tentative: bool, art_include: bool) -> io::Result<()> {
+    fn read_document(
+        &mut self,
+        path: &Path,
+        tentative: bool,
+        art_include: bool,
+        relative_mods_path: bool,
+    ) -> io::Result<()> {
         if self.active.contains(path) {
             return Err(invalid(path, "include cycle"));
         }
@@ -769,7 +786,7 @@ impl Compiler<'_> {
         let document_order = self.next_document_order;
         self.next_document_order += 1;
         self.active.insert(path.to_path_buf());
-        let source = self.source_name(path)?;
+        let source = self.source_name(path, relative_mods_path)?;
         let xml: Rc<str> = if self.reference_directory.is_some() {
             self.read_static_xml(path)?
         } else {
@@ -832,6 +849,11 @@ impl Compiler<'_> {
             .as_ref()
             .map_or(root, Document::root_element);
         let xml = expanded.as_ref().unwrap_or(&xml);
+        if self.reference_directory.is_some() {
+            self.forward_inheritance
+                .entry(path.to_path_buf())
+                .or_insert_with(|| static_assets::game_object::forward_inheritance(root, path));
+        }
         let mut shared_xml = None;
         for node in root.children().filter(Node::is_element) {
             if node.has_tag_name((SAGE_NS, "Includes")) {
@@ -1036,7 +1058,7 @@ impl Compiler<'_> {
             let art_include = source
                 .split_once(':')
                 .is_some_and(|(alias, _)| alias.trim_start().eq_ignore_ascii_case("art"));
-            let target = match self.resolve(path, source) {
+            let (target, relative_mods_path) = match self.resolve_with_origin(path, source) {
                 Err(error)
                     if error.kind() == io::ErrorKind::NotFound
                         && self.reference_mode == ReferenceMode::SdkStatic
@@ -1061,7 +1083,7 @@ impl Compiler<'_> {
                     .or_default()
                     .push(target.clone());
             }
-            self.read_document(&target, included_tentative, art_include)?;
+            self.read_document(&target, included_tentative, art_include, relative_mods_path)?;
             if let Some(included) = self.definitions.get(&target) {
                 merge_definitions(definitions, included, path)?;
             }
@@ -1151,15 +1173,26 @@ impl Compiler<'_> {
                     match candidates.as_slice() {
                         [candidate] => Some(candidate),
                         candidates if self.reference_mode == ReferenceMode::Map => {
-                            // Keep include order for repeated base declarations. Explicit
-                            // same-ID overrides precede the declarations they replace.
-                            Self::map_candidate(candidates.iter()).filter(|selected| {
-                                candidates
-                                    .iter()
-                                    .filter(|candidate| candidate.order == selected.order)
-                                    .count()
-                                    == 1
-                            })
+                            // A same-ID override exported by an all-include is visible
+                            // as the replacement. Among separate instance includes,
+                            // EA promotes the first declaration of the referenced ID.
+                            candidates
+                                .iter()
+                                .min_by_key(|candidate| {
+                                    let exported_override = candidate.same_id_override
+                                        && self
+                                            .map_all_includes
+                                            .values()
+                                            .any(|includes| includes.contains(&candidate.path));
+                                    (!exported_override, candidate.order)
+                                })
+                                .filter(|selected| {
+                                    candidates
+                                        .iter()
+                                        .filter(|candidate| candidate.order == selected.order)
+                                        .count()
+                                        == 1
+                                })
                         }
                         _ => None,
                     }
@@ -1276,6 +1309,11 @@ impl Compiler<'_> {
     }
 
     fn resolve(&self, document: &Path, value: &str) -> io::Result<PathBuf> {
+        self.resolve_with_origin(document, value)
+            .map(|(path, _)| path)
+    }
+
+    fn resolve_with_origin(&self, document: &Path, value: &str) -> io::Result<(PathBuf, bool)> {
         let value = value.trim().replace('\\', "/");
         let alias = value.split_once(':');
         let relative = alias.map_or(value.as_str(), |(_, relative)| relative);
@@ -1293,7 +1331,7 @@ impl Compiler<'_> {
                 format!("expected relative path {value:?}"),
             ));
         }
-        let path = if let Some((alias, _)) = alias {
+        let (path, relative_mods_path) = if let Some((alias, _)) = alias {
             let alias = alias.to_ascii_lowercase();
             let roots = match alias.as_str() {
                 "data" => &self.data_paths[..],
@@ -1319,11 +1357,17 @@ impl Compiler<'_> {
                 .find_map(|root| {
                     let candidate = root.join(bucket).join(path);
                     if candidate.is_file() {
-                        return Some(candidate);
+                        // SDK AptUI and map builds search Mods through `./Mods`.
+                        // Preserve that spelling in manifest source names.
+                        let relative_mods_path = alias == "data"
+                            && (self.reference_directory.is_none()
+                                || self.reference_mode == ReferenceMode::Map)
+                            && root == &self.root.join("Mods");
+                        return Some((candidate, relative_mods_path));
                     }
                     if self.map_art_path.as_ref() == Some(root) && !bucket.is_empty() {
                         let flat = root.join(path);
-                        return flat.is_file().then_some(flat);
+                        return flat.is_file().then_some((flat, false));
                     }
                     None
                 })
@@ -1337,7 +1381,7 @@ impl Compiler<'_> {
                     )
                 })?
         } else {
-            document.with_file_name(path)
+            (document.with_file_name(path), false)
         };
         let resolved = read_with_context(&path, fs::canonicalize)?;
         if !resolved.starts_with(&self.root)
@@ -1349,7 +1393,7 @@ impl Compiler<'_> {
         {
             return Err(invalid(&resolved, "path lies outside the data root"));
         }
-        Ok(resolved)
+        Ok((resolved, relative_mods_path))
     }
 
     fn read_reference(&mut self, document: &Path, source: &str) -> io::Result<()> {
@@ -1901,12 +1945,24 @@ impl Compiler<'_> {
             files.bin.extend_from_slice(&asset.payload);
             files.relo.extend_from_slice(&asset.relocations);
             files.imp.extend_from_slice(&asset.imports);
+            let is_map = self.reference_mode == ReferenceMode::Map;
+            let instance_hash = worldbuilder_by_id
+                .get(&asset.id)
+                .filter(|_| is_map)
+                .map_or(asset.instance_hash, |stock| stock.instance_hash);
+            // EA's map resolver hashes the linked records, including the
+            // WorldBuilder hashes and the references retained in the manifest.
+            let reference_count = if is_map {
+                references.len()
+            } else {
+                asset.references.len()
+            };
             for word in [
                 asset.id.type_id,
                 asset.type_hash,
                 asset.id.instance_id,
-                asset.instance_hash,
-                asset.references.len() as u32,
+                instance_hash,
+                reference_count as u32,
             ] {
                 checksums.extend(word.to_le_bytes());
             }
@@ -1921,10 +1977,7 @@ impl Compiler<'_> {
             AssetEntry {
                 id: asset.id,
                 type_hash: asset.type_hash,
-                instance_hash: worldbuilder_by_id
-                    .get(&asset.id)
-                    .filter(|_| self.reference_mode == ReferenceMode::Map)
-                    .map_or(asset.instance_hash, |stock| stock.instance_hash),
+                instance_hash,
                 chunk_sizes,
                 name: asset.name.as_bytes(),
                 source_file_name: asset.source.as_bytes(),
@@ -2077,12 +2130,24 @@ fn hash_source_file_with(
 }
 
 fn hash_xml(node: Node<'_, '_>, processing_hash: u32, path: &Path) -> io::Result<u32> {
+    hash_xml_with_encoding(node, processing_hash, path, ea_text_encoding(path)?)
+}
+
+fn ea_text_encoding(path: &Path) -> io::Result<XmlHashEncoding> {
     static ENCODING: OnceLock<Result<XmlHashEncoding, String>> = OnceLock::new();
-    let encoding = ENCODING
+    ENCODING
         .get_or_init(XmlHashEncoding::load)
         .as_ref()
-        .map_err(|error| invalid(path, error))?;
-    hash_xml_with_encoding(node, processing_hash, path, *encoding)
+        .copied()
+        .map_err(|error| invalid(path, error))
+}
+
+fn encode_asset_text<'a>(text: &'a str, path: &Path) -> io::Result<Cow<'a, [u8]>> {
+    if text.is_ascii() || matches!(ea_text_encoding(path)?, XmlHashEncoding::Utf8) {
+        return Ok(Cow::Borrowed(text.as_bytes()));
+    }
+    windows_1252(text)
+        .ok_or_else(|| invalid(path, "Asset text contains characters outside Windows-1252"))
 }
 
 #[derive(Clone, Copy)]

@@ -40,7 +40,7 @@ Usage
   binary-asset-builder compare-linked <ea.manifest> <rust.manifest>
 
 Set BAB_NO_WARNINGS=1 to hide warnings. Build errors remain visible.
-XML hashing detects UTF-8 Windows ANSI settings automatically and otherwise defaults to Windows-1252.
+EA text encoding detects UTF-8 Windows ANSI settings automatically and otherwise defaults to Windows-1252.
 BAB_EA_XML_ENCODING and binary-asset-builder.encoding can override the detected setting.";
 
 fn diagnostic(result: io::Result<()>) -> ExitCode {

@@ -1,5 +1,5 @@
 use super::Marshaled;
-use crate::compile::{invalid, windows_1252};
+use crate::compile::{encode_asset_text, invalid};
 use std::io;
 use std::path::Path;
 
@@ -49,12 +49,7 @@ impl BinaryData<'_> {
     }
 
     pub(super) fn string(&mut self, offset: usize, text: &str) -> io::Result<()> {
-        let text = windows_1252(text).ok_or_else(|| {
-            invalid(
-                self.path,
-                "Asset text contains characters outside Windows-1252",
-            )
-        })?;
+        let text = encode_asset_text(text, self.path)?;
         let size = text
             .len()
             .checked_add(1)

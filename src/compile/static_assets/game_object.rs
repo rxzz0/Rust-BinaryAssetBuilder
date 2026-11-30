@@ -159,10 +159,66 @@ use crate::manifest::AssetId;
 use roxmltree::{Document, Node};
 pub(in crate::compile) use schema::Schema;
 use schema::Shape;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const XAI_NS: &str = "uri:ea.com:eala:asset:instance";
+
+pub(in crate::compile) fn forward_inheritance(
+    root: Node<'_, '_>,
+    path: &Path,
+) -> HashMap<usize, usize> {
+    if !root
+        .children()
+        .any(|node| node.attribute("inheritFrom").is_some())
+    {
+        return HashMap::new();
+    }
+    let declarations: Vec<_> = root
+        .children()
+        .filter(Node::is_element)
+        .filter_map(|node| declaration_id(node, path).ok().map(|(_, id)| (id, node)))
+        .collect();
+    let mut positions: HashMap<_, Vec<_>> = HashMap::new();
+    for &(id, node) in &declarations {
+        positions.entry(id).or_default().push(node.range().start);
+    }
+    let parents: HashMap<_, _> = declarations
+        .iter()
+        .filter_map(|&(_, node)| {
+            let parent = super::inheritance_id(node, node.attribute("inheritFrom")?, path).ok()?;
+            let position = node.range().start;
+            let parent = positions
+                .get(&parent)?
+                .iter()
+                .copied()
+                .find(|&p| p != position)?;
+            Some((position, parent))
+        })
+        .collect();
+    // EA prevalidates a forward parent immediately. Its regular turn still
+    // runs later and uses the already merged XML as the new overlay.
+    let mut early = HashMap::new();
+    for (_, node) in declarations {
+        let request = node.range().start;
+        let mut current = request;
+        while let Some(&parent) = parents.get(&current) {
+            if parent <= request || early.contains_key(&parent) {
+                break;
+            }
+            early.insert(parent, request);
+            current = parent;
+        }
+    }
+    early
+}
+
+#[derive(Default)]
+struct InheritanceState {
+    chain: Vec<(PathBuf, AssetId)>,
+    overlays: HashMap<(PathBuf, usize, bool), Element>,
+}
 
 impl Compiler<'_> {
     pub(in crate::compile) fn compile_schema_inherited_asset(
@@ -178,7 +234,8 @@ impl Compiler<'_> {
             .game_object_schema
             .as_ref()
             .expect("loaded GameObject schema");
-        let result = self.schema_inherited_xml(node, path, schema, &mut Vec::new())?;
+        let result =
+            self.schema_inherited_xml(node, path, schema, &mut InheritanceState::default(), None)?;
         let mut xml = String::new();
         result.write_xml(&mut xml, true);
         let document = Document::parse(&xml).map_err(|error| invalid(path, error))?;
@@ -190,19 +247,24 @@ impl Compiler<'_> {
         node: Node<'_, '_>,
         path: &Path,
         schema: &Schema,
-        chain: &mut Vec<(PathBuf, AssetId)>,
+        state: &mut InheritanceState,
+        requested_at: Option<usize>,
     ) -> io::Result<Element> {
-        let mut overlay = Element::read(node, path)?;
-        if self.reference_mode.validates_schema() && overlay.name == "GameObject" {
-            let asset = format!("GameObject:{}", node.attribute("id").unwrap_or_default());
-            overlay.remove_unknown_optional_modules(schema, "GameObject", &asset, path)?;
-        }
+        let read_overlay = || {
+            let mut overlay = Element::read(node, path)?;
+            if self.reference_mode.validates_schema() && overlay.name == "GameObject" {
+                let asset = format!("GameObject:{}", node.attribute("id").unwrap_or_default());
+                overlay.remove_unknown_optional_modules(schema, "GameObject", &asset, path)?;
+            }
+            Ok(overlay)
+        };
         let Some(inherit_from) = node.attribute("inheritFrom") else {
-            return Ok(overlay);
+            return read_overlay();
         };
         let (_, id) = declaration_id(node, path)?;
-        if chain.len() >= 128
-            || chain
+        if state.chain.len() >= 128
+            || state
+                .chain
                 .iter()
                 .any(|(file, asset)| file == path && *asset == id)
         {
@@ -214,13 +276,34 @@ impl Compiler<'_> {
                 ),
             ));
         }
+        let position = node.range().start;
+        let first = self
+            .forward_inheritance
+            .get(path)
+            .and_then(|schedule| schedule.get(&position))
+            .copied();
+        let regular_turn = requested_at.is_none_or(|requested| requested >= position);
+        let key = first.map(|_| (path.to_path_buf(), position, regular_turn));
+        if let Some(cached) = key.as_ref().and_then(|key| state.overlays.get(key)) {
+            return Ok(cached.clone());
+        }
+        let event = if regular_turn {
+            position
+        } else {
+            first.or(requested_at).unwrap_or(position)
+        };
+        let overlay = if let Some(early) = first.filter(|_| regular_turn) {
+            self.schema_inherited_xml(node, path, schema, state, Some(early))?
+        } else {
+            read_overlay()?
+        };
         if overlay.action == Some(Join::Remove) {
             return Err(invalid(
                 path,
                 format!("cannot remove a top-level {}", node.tag_name().name()),
             ));
         }
-        chain.push((path.to_path_buf(), id));
+        state.chain.push((path.to_path_buf(), id));
         let kind = node.tag_name().name();
         let mut result = Element::new(kind);
         self.with_xml_base(node, path, inherit_from, |parent, parent_path, included| {
@@ -240,7 +323,13 @@ impl Compiler<'_> {
                 ));
             }
             if overlay.action != Some(Join::Replace) {
-                let mut base = self.schema_inherited_xml(parent, parent_path, schema, chain)?;
+                let mut base = self.schema_inherited_xml(
+                    parent,
+                    parent_path,
+                    schema,
+                    state,
+                    (!included).then_some(event),
+                )?;
                 if included {
                     base.materialize(schema, kind, &mut 0, parent_path)?;
                 }
@@ -248,9 +337,12 @@ impl Compiler<'_> {
             }
             Ok(())
         })?;
-        chain.pop();
+        state.chain.pop();
         let action = overlay.action.unwrap_or(Join::Append);
         result.merge(overlay, schema, kind, action, path)?;
+        if let Some(key) = key {
+            state.overlays.insert(key, result.clone());
+        }
         Ok(result)
     }
 
@@ -365,6 +457,7 @@ enum Join {
     Remove,
 }
 
+#[derive(Clone)]
 struct Element {
     name: String,
     attributes: Vec<(String, String)>,

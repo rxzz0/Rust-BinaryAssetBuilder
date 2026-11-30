@@ -170,6 +170,12 @@ fn apt_ui_accepts_redirected_directory_without_allowing_external_files() {
     fs::write(nested.join("briefing.xml"), asset_xml).unwrap();
     fs::write(nested.join("briefing.apt"), b"apt test data").unwrap();
     compile_apt_ui_directory(&apt, &sdk, &output).unwrap();
+    let manifest_bytes = fs::read(output.join("briefing.manifest")).unwrap();
+    let manifest = Manifest::parse(&manifest_bytes).unwrap();
+    assert_eq!(
+        manifest.assets[0].source_file_name,
+        b"DATA:./mods/reborn/data/aptui/assets/briefing.xml"
+    );
     let names = [
         "briefing.manifest",
         "briefing.bin",
@@ -2732,14 +2738,37 @@ fn compiles_credits_with_ansi_strings_and_empty_lines() {
         </AssetDeclaration>"#,
     )
     .unwrap();
-    let stream = compile_static(&xml, &root, &root).unwrap();
-    let manifest = Manifest::parse(&stream.manifest).unwrap();
+    let compile = |encoding: &str| {
+        let output = root.join(encoding);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
+            .env("BAB_EA_XML_ENCODING", encoding)
+            .arg("compile-static")
+            .arg(&xml)
+            .arg("--data-root")
+            .arg(&root)
+            .arg("--references")
+            .arg(&root)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        output
+    };
+    let output = compile("windows-1252");
+    let manifest_bytes = fs::read(output.join("credits.manifest")).unwrap();
+    let manifest = Manifest::parse(&manifest_bytes).unwrap();
     let [asset] = manifest.assets.as_slice() else {
         panic!("expected one Credits asset");
     };
     assert_eq!(asset.type_hash, 0x10d6_57ee);
     assert_eq!(asset.chunk_sizes.instance, 96);
-    let payload = &stream.files.bin[4..];
+    let binary = fs::read(output.join("credits.bin")).unwrap();
+    let payload = &binary[4..];
     assert_eq!(
         &payload[..32],
         [0_u32, 1, 2, 1, 1, 32, 1, 60]
@@ -2753,11 +2782,19 @@ fn compiles_credits_with_ansi_strings_and_empty_lines() {
     );
     assert_eq!(&payload[88..], b"\xc9\x97\0\0\0\0\0\0");
     assert_eq!(
-        &stream.files.relo[4..],
+        &fs::read(output.join("credits.relo")).unwrap()[4..],
         [20_u32, 28, 44, 68, 76, 84, u32::MAX]
             .map(u32::to_le_bytes)
             .as_flattened()
     );
+    let utf8 = fs::read(compile("utf-8").join("credits.bin")).unwrap();
+    let utf8 = &utf8[4..];
+    assert_eq!(&utf8[56..60], "É\0\0".as_bytes());
+    assert_eq!(
+        &utf8[72..88],
+        [5_u32, 88, 0, 96].map(u32::to_le_bytes).as_flattened()
+    );
+    assert_eq!(&utf8[88..], "É—\0\0\0\0\0\0\0".as_bytes());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -3792,6 +3829,40 @@ fn armor_inheritance_preserves_base_entries_and_overrides_scalars() {
 }
 
 #[test]
+fn forward_inheritance_reapplies_the_parent_at_its_declaration() {
+    let root = scratch_root();
+    copy_bundled_sdk_schema(Path::new(env!("CARGO_MANIFEST_DIR")), &root);
+    let input = root.join("forward.xml");
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+        <WeaponTemplate id="Base"><ScatterRadiusVsType Radius="17"><Filter Rule="ANY"/></ScatterRadiusVsType></WeaponTemplate>
+        <WeaponTemplate id="Early" inheritFrom="Middle" ClipSize="3"/>
+        <WeaponTemplate id="Middle" inheritFrom="Base" ClipSize="5"/>
+        <WeaponTemplate id="Late" inheritFrom="Middle" ClipSize="7"/>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let stream = compile_static(&input, &root, &root).unwrap();
+    let manifest = Manifest::parse(&stream.manifest).unwrap();
+    for (name, size) in [
+        ("Base", 2016),
+        ("Early", 2016),
+        ("Middle", 2408),
+        ("Late", 2408),
+    ] {
+        let name = format!("WeaponTemplate:{name}");
+        let asset = manifest
+            .assets
+            .iter()
+            .find(|asset| asset.name == name.as_bytes())
+            .unwrap();
+        assert_eq!(asset.chunk_sizes.instance, size, "{name}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn inherited_upgrade_payload_matches_ea() {
     let root = scratch_root();
     let schemas = root.join("Schemas/xsd");
@@ -4068,6 +4139,24 @@ fn maps_link_worldbuilder_models_and_keep_local_overrides() {
         .find(|a| a.id == stock_prop.id)
         .unwrap();
     assert_eq!(actual.assets.len(), 5);
+    let mut checksum_data = Vec::new();
+    for entry in &actual.assets {
+        for value in [
+            entry.id.type_id,
+            entry.type_hash,
+            entry.id.instance_id,
+            entry.instance_hash,
+            entry.references.iter().len() as u32,
+        ] {
+            checksum_data.extend(value.to_le_bytes());
+        }
+    }
+    checksum_data.resize(256, 0);
+    let checksum = binary_asset_builder::hash::fast_hash(&checksum_data);
+    assert_eq!(actual.stream_checksum, checksum);
+    for bytes in [&stream.files.bin, &stream.files.imp, &stream.files.relo] {
+        assert_eq!(bytes[..4], checksum.to_le_bytes());
+    }
     let inherited = &actual.assets[0];
     assert_eq!(inherited.id, stock_model.id);
     assert_eq!(inherited.instance_hash, stock_model.instance_hash);
@@ -4108,6 +4197,20 @@ fn maps_link_worldbuilder_models_and_keep_local_overrides() {
         actual.referenced_manifests[0].path,
         b"worldbuilder.11.manifest"
     );
+
+    // With both declarations included directly as instances, EA promotes the first one.
+    let direct_includes = fs::read_to_string(&map)
+        .unwrap()
+        .replace("DATA:shared.xml", "DATA:props.xml");
+    fs::write(&map, direct_includes).unwrap();
+    let stream = compile_map(&map, &root, &root).unwrap();
+    let manifest = Manifest::parse(&stream.manifest).unwrap();
+    let prop = manifest
+        .assets
+        .iter()
+        .find(|asset| asset.id == stock_prop.id)
+        .unwrap();
+    assert_eq!(prop.source_file_name, b"DATA:data/base-props.xml");
 }
 
 #[test]
