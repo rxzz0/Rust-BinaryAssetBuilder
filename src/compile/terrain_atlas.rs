@@ -1,5 +1,5 @@
 use super::static_assets::{declaration_id, significant_children, validate_attributes};
-use super::texture::tga_to_dds;
+use super::texture::tga_to_dds_with_alpha;
 use super::{
     CompiledAsset, Compiler, SAGE_NS, hash_source_file, hash_xml, invalid, memory_stream_hash,
     required,
@@ -74,7 +74,9 @@ impl Compiler<'_> {
                 let mut bytes = Vec::new();
                 let file_hash = hash_source_file(&image, &mut bytes)?;
                 file_hashes.extend(file_hash.to_le_bytes());
-                let dds = tga_to_dds(&bytes).map_err(|error| invalid(&image, error))?;
+                // EA initializes the unused alpha channel of RGB terrain tiles to zero.
+                let dds =
+                    tga_to_dds_with_alpha(&bytes, 0).map_err(|error| invalid(&image, error))?;
                 if dds[12..20] != [0, 1, 0, 0, 0, 1, 0, 0] {
                     return Err(invalid(&image, "expected a 256×256 terrain tile"));
                 }
@@ -584,9 +586,9 @@ fn fit_solid_rgb(pixels: &[Pixel; 16], block: &mut [u8; 16]) {
         SIX_BIT[usize::from(g)],
         FIVE_BIT[usize::from(r)],
     ];
-    // This fit covers chromatic solids represented by interpolation in all
-    // three channels. The single-endpoint cases have separate tie behavior.
-    if channels.iter().any(|&(a, b)| a == u16::MAX || a == b) {
+    // Individual channels may use the same code at both endpoints. A block
+    // with only one packed endpoint has separate tie behavior.
+    if channels.iter().any(|&(a, _)| a == u16::MAX) || channels.iter().all(|&(a, b)| a == b) {
         return;
     }
     let [(b0, b1), (g0, g1), (r0, r1)] = channels;
@@ -729,15 +731,23 @@ mod tests {
 
     #[test]
     fn bc3_fits_solid_color_with_rgb565_interpolation() {
-        let pixels = std::array::from_fn(|i| [32, 64, 164, i as u8]);
-        let mut block = encode_bc3(&pixels);
-        let alpha = block[..8].to_vec();
-        fit_solid_rgb(&pixels, &mut block);
-        assert_eq!(block[..8], alpha);
-        assert_eq!(
-            &block[8..],
-            &[0x46, 0xb2, 0xe3, 0x99, 0xff, 0xff, 0xff, 0xff]
-        );
+        for ([blue, green, red], expected) in [
+            (
+                [32, 64, 164],
+                [0x46, 0xb2, 0xe3, 0x99, 0xff, 0xff, 0xff, 0xff],
+            ),
+            (
+                [65, 79, 90],
+                [0xc7, 0x5a, 0xea, 0x59, 0xaa, 0xaa, 0xaa, 0xaa],
+            ),
+        ] {
+            let pixels = std::array::from_fn(|i| [blue, green, red, i as u8]);
+            let mut block = encode_bc3(&pixels);
+            let alpha = block[..8].to_vec();
+            fit_solid_rgb(&pixels, &mut block);
+            assert_eq!(block[..8], alpha);
+            assert_eq!(&block[8..], &expected);
+        }
     }
 
     #[test]

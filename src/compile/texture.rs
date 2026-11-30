@@ -213,6 +213,13 @@ pub(super) fn validate_dds(bytes: &[u8]) -> Result<(), &'static str> {
 
 /// Converts 24-bit and 32-bit true-color TGAs to single-level A8R8G8B8 DDS data.
 pub(super) fn tga_to_dds(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    tga_to_dds_with_alpha(bytes, u8::MAX)
+}
+
+pub(super) fn tga_to_dds_with_alpha(
+    bytes: &[u8],
+    missing_alpha: u8,
+) -> Result<Vec<u8>, &'static str> {
     let (header, rest) = bytes
         .split_first_chunk::<18>()
         .ok_or("truncated TGA header")?;
@@ -278,7 +285,7 @@ pub(super) fn tga_to_dds(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
             dds.extend_from_slice(row);
         } else {
             for &[b, g, r] in row.as_chunks::<3>().0 {
-                dds.extend([b, g, r, 0xff]);
+                dds.extend([b, g, r, missing_alpha]);
             }
         }
     }
@@ -415,6 +422,29 @@ fn has_binary_transparency(pixels: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tga_missing_alpha_uses_the_callers_default() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 1;
+        tga[14] = 1;
+        tga[16] = 24;
+        tga.extend([65, 79, 90]);
+        assert_eq!(&tga_to_dds(&tga).unwrap()[128..], &[65, 79, 90, 255]);
+        assert_eq!(
+            &tga_to_dds_with_alpha(&tga, 0).unwrap()[128..],
+            &[65, 79, 90, 0]
+        );
+
+        tga[16] = 32;
+        tga[17] = 8;
+        tga.push(127);
+        assert_eq!(
+            &tga_to_dds_with_alpha(&tga, 0).unwrap()[128..],
+            &[65, 79, 90, 127]
+        );
+    }
 
     #[test]
     fn tga_rle_decodes_run_and_raw_packets_in_image_order() {
