@@ -18,6 +18,8 @@
 
 ## Checkpoints
 
+- Checkpoint 614 — Moved the Mod Studio .NET 4 runtime setting into the SDK installer and added a double-click installer to `tester/RA3-SDK-Update.zip`. Verified fresh install, preservation of custom settings, repeat install, and a normal desktop launch from an SDK installed using the extracted ZIP.
+
 - Checkpoint 613 — Configured EALAModStudio.exe to use .NET 4 after the legacy CLR continued to crash during startup. Verified a normal desktop launch with the installed script, custom build options and Build Log tab. Added the application configuration to the SDK and tester folder.
 
 - Checkpoint 612 — Fixed the Mod Studio logging script's .NET 2.0 compatibility. The legacy compiler rejects the previous three-argument Path.Combine call and compiles the corrected SDK script. Updated the working SDK and tester copies.

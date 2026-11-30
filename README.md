@@ -151,13 +151,13 @@ BinaryAssetBuilder implementation for Kane's Wrath in .Net
 
 ### Install in RA3 ModStudio
 
-Close ModStudio and run the PowerShell installer with the path to the SDK folder that contains `EALAModStudio.exe`.
+Close ModStudio and run `sdk\Install-RustCompiler.cmd`. Enter the path to the SDK folder that contains `EALAModStudio.exe`. You can also use the PowerShell installer directly.
 
 ```powershell
 .\sdk\Start-Ra3ModStudio.ps1 -SdkRoot 'X:\RA3 MOD SDK' -InstallDefault
 ```
 
-The installer activates the bundled script and saves the original at `defaultscript\defaultscript.cs` inside the SDK. Reinstalling preserves that backup. Existing build script customizations are stored in the backup. To restore them, close ModStudio and copy the backed-up file to the SDK root as `defaultscript.cs`.
+The installer activates the bundled script and configures ModStudio to use .NET Framework 4. You can open `EALAModStudio.exe` directly after installation. The installer saves the original script at `defaultscript\defaultscript.cs` inside the SDK and preserves that backup on reinstall. To restore the original script, close ModStudio and copy the backed-up file to the SDK root as `defaultscript.cs`.
 
 After switching from an older script, review the **Create BIG Files** and **Create Skudef File** checkboxes before the first build.
 

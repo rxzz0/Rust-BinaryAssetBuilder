@@ -59,6 +59,48 @@ function Replace-SdkFile([string] $source, [string] $destination, [AllowNull()][
     }
 }
 
+function Set-ModStudioRuntime([string] $path) {
+    $config = [System.Xml.XmlDocument]::new()
+    $config.PreserveWhitespace = $true
+    if ([IO.File]::Exists($path)) {
+        $config.Load($path)
+    } else {
+        $config.LoadXml('<configuration />')
+    }
+
+    $root = $config.SelectSingleNode('/configuration')
+    if ($null -eq $root) {
+        throw "Expected a configuration element in '$path'."
+    }
+    $startup = $root.SelectSingleNode('startup')
+    if ($null -eq $startup) {
+        $startup = $root.AppendChild($config.CreateElement('startup'))
+    }
+    $firstRuntime = $startup.SelectSingleNode('supportedRuntime')
+    $runtime = $startup.SelectSingleNode("supportedRuntime[@version='v4.0']")
+    if ($null -ne $runtime -and $runtime -eq $firstRuntime) {
+        return
+    }
+    if ($null -eq $runtime) {
+        $runtime = $config.CreateElement('supportedRuntime')
+        $runtime.SetAttribute('version', 'v4.0')
+    }
+    [void]$startup.InsertBefore($runtime, $firstRuntime)
+
+    $pending = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $config.Save($pending)
+        if ([IO.File]::Exists($path)) {
+            Replace-SdkFile $pending $path $null
+        } else {
+            [IO.File]::Move($pending, $path)
+        }
+    } finally {
+        [IO.File]::Delete($pending)
+    }
+}
+
+$studioConfig = "$($studio.FullName).config"
 if ($InstallDefault) {
     $backupDir = Join-Path $SdkRoot 'defaultscript'
     [void][IO.Directory]::CreateDirectory($backupDir)
@@ -68,6 +110,8 @@ if ($InstallDefault) {
         if ([IO.File]::ReadAllText($scriptPath) -cne $currentScript) {
             throw "The SDK script changed during installation. Run the installer again."
         }
+
+        Set-ModStudioRuntime $studioConfig
 
         $original = Join-Path $backupDir 'defaultscript.cs'
         $previous = Join-Path $backupDir 'defaultscript.previous.cs'
@@ -136,4 +180,5 @@ if ($PrepareOnly) {
     return
 }
 
+Set-ModStudioRuntime $studioConfig
 Start-Process -FilePath $studio.FullName -ArgumentList ('-script "{0}"' -f $preparedPath) -WorkingDirectory $SdkRoot -WindowStyle Normal
