@@ -507,6 +507,28 @@ pub(super) fn fit_alpha_extremes(alpha: &[f64; 16], block: &mut [u8; 16]) -> boo
     false
 }
 
+pub(super) fn fit_base_alpha(samples: &[u8; 16], block: &mut [u8; 16]) {
+    let (high, low) = (block[0], block[1]);
+    match high.saturating_sub(low) {
+        8 => {
+            // At this span, choose the nearest interpolated alpha before
+            // truncation. The midpoint belongs to the higher ramp entry.
+            let mut indices = 0u64;
+            for (i, &sample) in samples.iter().enumerate() {
+                let index = match sample {
+                    value if value == high => 0,
+                    value if value == low => 1,
+                    _ => 1 + (7 * u64::from(high - sample) + 3) / 8,
+                };
+                indices |= index << (3 * i);
+            }
+            block[2..8].copy_from_slice(&indices.to_le_bytes()[..6]);
+        }
+        9.. => fit_wide_alpha(&samples.map(f64::from), block),
+        _ => {}
+    }
+}
+
 #[derive(Clone, Copy)]
 struct AlphaFit {
     endpoints: [f64; 2],

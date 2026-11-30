@@ -237,12 +237,7 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                         let pixels = std::array::from_fn(|i| pixels[index(i)]);
                         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
                         let mut block = encode_terrain_bc3(&pixels, &colors);
-                        if block[0].saturating_sub(block[1]) > 8 {
-                            bc3_fit::fit_wide_alpha(
-                                &pixels.map(|pixel| f64::from(pixel[3])),
-                                &mut block,
-                            );
-                        }
+                        bc3_fit::fit_base_alpha(&pixels.map(|pixel| pixel[3]), &mut block);
                         block
                     };
                     out.extend(block);
@@ -701,6 +696,16 @@ mod tests {
             &encode_bc3(&pixels)[..8],
             &[0x23, 0x20, 0x31, 0x11, 0x13, 0x31, 0x11, 0x13]
         );
+    }
+
+    #[test]
+    fn bc3_base_alpha_span_eight_matches_ea_selectors() {
+        let alpha = [
+            19, 14, 17, 15, 17, 18, 11, 17, 12, 15, 12, 13, 13, 19, 13, 19,
+        ];
+        let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
+        bc3_fit::fit_base_alpha(&alpha, &mut block);
+        assert_eq!(&block[..8], &[19, 11, 232, 56, 101, 231, 109, 24]);
     }
 
     #[test]
