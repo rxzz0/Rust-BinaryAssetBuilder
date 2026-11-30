@@ -499,9 +499,8 @@ pub(super) fn encode_bc3(pixels: &[Pixel; 16]) -> [u8; 16] {
     block
 }
 
-// For each byte that the interpolated ramp can represent exactly, find the
-// closest pair of endpoint codes. Keeping the table local to terrain preserves
-// the separate DXT1 texture path.
+// Prefer exact interpolants with the closest endpoint codes. Where the ramp
+// skips a byte, use a neighboring flat endpoint if it is equally close or closer.
 const fn solid_rgb_pairs(bits: u16) -> [(u16, u16); 256] {
     let mut pairs = [(u16::MAX, 0); 256];
     let mut a = 0u16;
@@ -518,6 +517,20 @@ const fn solid_rgb_pairs(bits: u16) -> [(u16, u16); 256] {
             b += 1;
         }
         a += 1;
+    }
+    let exact = pairs;
+    let mut value = 1;
+    while value < 255 {
+        if exact[value].0 == u16::MAX {
+            let (lower_a, lower_b) = exact[value - 1];
+            let (upper_a, upper_b) = exact[value + 1];
+            if lower_a == lower_b {
+                pairs[value] = (lower_a, lower_b);
+            } else if upper_a == upper_b {
+                pairs[value] = (upper_a, upper_b);
+            }
+        }
+        value += 1;
     }
     pairs
 }
@@ -708,6 +721,10 @@ mod tests {
             (
                 [65, 79, 90],
                 [0xc7, 0x5a, 0xea, 0x59, 0xaa, 0xaa, 0xaa, 0xaa],
+            ),
+            (
+                [89, 138, 80],
+                [0x4b, 0x6c, 0x4b, 0x44, 0xff, 0xff, 0xff, 0xff],
             ),
         ] {
             let pixels = std::array::from_fn(|i| [blue, green, red, i as u8]);
