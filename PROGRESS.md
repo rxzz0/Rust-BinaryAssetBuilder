@@ -6,7 +6,7 @@
 
 - **Map build parity.** All 28 controlled Surge comparisons match EA manifests, imports and relocations, plus 45,764 of 45,844 asset payloads. The remaining payloads are 52 DXT1 textures and 28 terrain atlases. Atlas sizing is verified against EA across 31 valid inputs and the 49-tile limit. See `target/dxt1-628/all-map-summary.txt` and `target/dxt1-628/atlas-verify-631.txt`.
 
-- **Surge DXT1 parity.** Keep the seven map textures as the current priority. The native diagnostic with EA's observed palette modes leaves 126 mismatched four-color blocks in five Brighton and Russian Village textures. Changing the endpoint trial order reduces the two Havana textures from 264 to 79 mismatched mixed-mode blocks in the diagnostic. Verify the resulting matches and regressions before changing the shared compiler. Automatic opaque palette mode selection remains open.
+- **Surge DXT1 parity.** Controlled EA encodes reproduce all 52 differing texture payloads when using the observed modes. Of these, 42 use four-color, seven mixed, and three three-color. Supplying these modes to the native diagnostic leaves 2,850 differences out of 851,968 blocks. The score and endpoint ordering changes fixed more blocks but also regressed previously exact ones. Continue on how EA orders tied fits and selects the opaque palette mode. Reports are in `target/dxt1-628/expanded-oracle-controlled.txt` and `target/dxt1-628/expanded-variants.txt`.
 
 - **Surge stream parity.** The static stream matches EA across all 3,879 assets before and after merge and fix. After the shared text encoding and source-path fixes, the packaged `streams.big` matches EA at SHA-256 `6ec7aaf291cb675c3e6ec69afd78592dd292c651b20ce7fb9653d22cf1954b3b`.
 
@@ -23,6 +23,8 @@
 - **Native audio feature gaps.** The WAV compiler supports PCM and XAS, rejects sample-rate conversion, and does not encode EALAYER3 from WAV. Precompiled EALAYER3 assets can be merged.
 
 ## Checkpoints
+
+- Checkpoint 632 — Completed the controlled 28-map comparison. All 28 normal DDS files and 9,602,551 of 9,602,560 DXT5 alpha blocks match EA. The nine alpha differences reduce to three distinct inputs, each reproduced by a standalone EA TGA probe. The color blocks match in full for 6,882,897 of 9,602,560 cases. Saved the 52-texture DXT1 mode comparison and the targeted alpha traces for the next codec pass. The installed release remains checkpoint 631.
 
 - Checkpoint 631 — Matched EA's atlas dimensions by choosing the smallest area and the widest equivalent layout. EA ignores the declared size when packing and rejects more than 49 tiles. Rust agrees for both DDS dimensions across 31 EA probes and rejects a 50-tile atlas. Formatting, strict Clippy and all 473 Windows x64 tests passed. Verified SDK, project-root and tester copies at SHA-256 `A2272B84F12580C72839F5B5F2554E44556C0CBF6CFA6A307FF49B0B9CA5D4B9`.
 
