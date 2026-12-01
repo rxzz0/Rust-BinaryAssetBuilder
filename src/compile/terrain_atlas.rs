@@ -706,6 +706,29 @@ mod tests {
     }
 
     #[test]
+    fn bc3_alpha_refits_around_the_mean_without_losing_precision() {
+        let cases = [
+            (
+                [
+                    60, 57, 54, 52, 58, 54, 50, 49, 57, 54, 53, 51, 54, 57, 54, 48,
+                ],
+                [0x2d, 0x3c, 0x29, 0x57, 0x4e, 0x25, 0xc7, 0x52],
+            ),
+            (
+                [
+                    81, 94, 90, 84, 81, 93, 88, 83, 82, 90, 85, 82, 76, 79, 77, 76,
+                ],
+                [0x5e, 0x4c, 0x86, 0x6a, 0xac, 0x16, 0x9d, 0x27],
+            ),
+        ];
+        for (samples, expected) in cases {
+            let mut block = [0; 16];
+            bc3_alpha::encode(&samples.map(normalize_alpha), &mut block);
+            assert_eq!(block[..8], expected);
+        }
+    }
+
+    #[test]
     fn bc3_fits_fractional_mip_alpha_before_rounding_endpoints() {
         let mut samples = [33.0, 34.0, 33.0, 30.0].repeat(4);
         samples[12..].copy_from_slice(&[28.875, 29.75, 28.875, 26.25]);

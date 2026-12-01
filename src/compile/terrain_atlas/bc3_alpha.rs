@@ -96,34 +96,42 @@ fn fit_endpoints(samples: &[f64], steps: usize) -> [f64; 2] {
     }
 
     let center = samples.iter().sum::<f64>() / samples.len() as f64;
+    let mut centered = [0.0; 16];
+    for (out, &sample) in centered.iter_mut().zip(samples) {
+        *out = sample - center;
+    }
+    let samples = &centered[..samples.len()];
+    let bounds = [-center, 1.0 - center];
+    // EA keeps both endpoints centered between fits. Adding the mean back
+    // between iterations loses precision at the boundaries between slots.
+    endpoints = endpoints.map(|value| value - center);
     let mut positions = [usize::MAX; 16];
     let positions = &mut positions[..samples.len()];
     for _ in 0..64 {
-        let low = endpoints[0] - center;
-        let step = ((endpoints[1] - center) - low) / steps as f64;
+        let low = endpoints[0];
+        let step = (endpoints[1] - low) / steps as f64;
         let mut changed = false;
         for (position, &sample) in positions.iter_mut().zip(samples) {
-            let centered = sample - center;
             let next = (0..steps)
-                .take_while(|&i| low + (i as f64 + 0.5) * step <= centered)
+                .take_while(|&i| low + (i as f64 + 0.5) * step <= sample)
                 .count();
             changed |= next != *position;
             *position = next;
         }
-        let (fitted, error) = solve(samples, positions, steps);
+        let (fitted, error) = solve(samples, positions, steps, bounds);
         endpoints = fitted;
         if changed {
             continue;
         }
         // Once the assignments settle, try moving one sample across an
         // adjacent boundary before fitting again.
-        let Some(improved) = move_boundary_sample(samples, positions, steps, error) else {
+        let Some(improved) = move_boundary_sample(samples, positions, steps, error, bounds) else {
             break;
         };
         endpoints = improved;
         positions.fill(usize::MAX);
     }
-    endpoints
+    endpoints.map(|value| value + center)
 }
 
 fn move_boundary_sample(
@@ -131,6 +139,7 @@ fn move_boundary_sample(
     positions: &mut [usize],
     steps: usize,
     error: f64,
+    bounds: [f64; 2],
 ) -> Option<[f64; 2]> {
     let mut counts = [0; 8];
     let mut minima = [0; 8];
@@ -152,7 +161,7 @@ fn move_boundary_sample(
             }
             let index = indices[position];
             positions[index] = position.saturating_add_signed(shift);
-            let (endpoints, candidate_error) = solve(samples, positions, steps);
+            let (endpoints, candidate_error) = solve(samples, positions, steps, bounds);
             positions[index] = position;
             if candidate_error + 1e-16 < error {
                 return Some(endpoints);
@@ -162,7 +171,12 @@ fn move_boundary_sample(
     None
 }
 
-fn solve(samples: &[f64], positions: &[usize], steps: usize) -> ([f64; 2], f64) {
+fn solve(
+    samples: &[f64],
+    positions: &[usize],
+    steps: usize,
+    [floor, ceiling]: [f64; 2],
+) -> ([f64; 2], f64) {
     let scale = steps as f64;
     let (mut aa, mut ab, mut bb, mut ax, mut bx) = (0, 0, 0, 0.0, 0.0);
     for (&sample, &position) in samples.iter().zip(positions) {
@@ -189,24 +203,24 @@ fn solve(samples: &[f64], positions: &[usize], steps: usize) -> ([f64; 2], f64) 
     }
     let low = scale * (bb * ax - ab * bx) / determinant;
     let high = scale * (aa * bx - ab * ax) / determinant;
-    if low >= 0.0 && high <= 1.0 {
+    if low >= floor && high <= ceiling {
         return ([low, high], error(low, high));
     }
     // With a clipped endpoint, solve again for the other endpoint on
     // the boundary of the legal alpha range.
-    let mut best = ([0.0, 1.0], error(0.0, 1.0));
-    let clipped_low = (scale * ax - ab) / aa;
-    if clipped_low > 0.0 {
-        let candidate = error(clipped_low, 1.0);
+    let mut best = ([floor, ceiling], error(floor, ceiling));
+    let clipped_low = (scale * ax - ab * ceiling) / aa;
+    if clipped_low > floor {
+        let candidate = error(clipped_low, ceiling);
         if candidate < best.1 {
-            best = ([clipped_low, 1.0], candidate);
+            best = ([clipped_low, ceiling], candidate);
         }
     }
-    let clipped_high = scale * bx / bb;
-    if clipped_high < 1.0 {
-        let candidate = error(0.0, clipped_high);
+    let clipped_high = (scale * bx - ab * floor) / bb;
+    if clipped_high < ceiling {
+        let candidate = error(floor, clipped_high);
         if candidate < best.1 {
-            best = ([0.0, clipped_high], candidate);
+            best = ([floor, clipped_high], candidate);
         }
     }
     best
