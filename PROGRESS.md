@@ -4,7 +4,7 @@
 
 - **Tester handoff.** Keep the project-root `tester` folder current. Replace the executable and Mod Studio script in place whenever verified replacements are ready. Remove superseded tester packages and retain only active probes.
 
-- **Map build parity.** All 28 Surge map overrides build with the shared inheritance and include fixes. The original five controlled maps retain their matches for manifests, imports, relocations and 8,733 of 8,745 asset payloads. A wider controlled EA rebuild found seven inherited GameObject differences in Cannes, Gibraltar and North Sea, fixed by selecting the inherited parent in include order. Their manifests, imports and relocations now match. Heidelberg and Leningrad have one AttributeModifier import-order difference each. Texture and terrain atlas parity remain open. Continue the serial EA rebuild and compare all map streams. See `target/dxt1-628/inheritance/comparison.txt` and `target/dxt1-628/map-imports.txt`.
+- **Map build parity.** All 28 Surge map overrides build with the shared inheritance and include fixes. The original five controlled maps retain their matches for manifests, imports, relocations and 8,733 of 8,745 asset payloads. A wider controlled EA rebuild found seven inherited GameObject differences in Cannes, Gibraltar and North Sea, fixed by selecting the inherited parent in include order. Matching the AttributeModifier shader import order also fixed the Heidelberg and Leningrad import streams. Texture and terrain atlas parity remain open. Deep Ocean uses a 2048×1024 atlas in EA and 2048×2048 in Rust. Continue the serial EA rebuild and compare all map streams. See `target/dxt1-628/inheritance/comparison.txt` and `target/dxt1-628/modifier-fix/comparison.txt`.
 
 - **Surge DXT1 parity.** Keep the seven map textures as the current priority. The native diagnostic with EA's observed palette modes leaves 126 mismatched four-color blocks in five Brighton and Russian Village textures. Changing the endpoint trial order reduces the two Havana textures from 264 to 79 mismatched mixed-mode blocks in the diagnostic. Verify the resulting matches and regressions before changing the shared compiler. Automatic opaque palette mode selection remains open.
 
@@ -23,6 +23,8 @@
 - **Native audio feature gaps.** The WAV compiler supports PCM and XAS, rejects sample-rate conversion, and does not encode EALAYER3 from WAV. Precompiled EALAYER3 assets can be merged.
 
 ## Checkpoints
+
+- Checkpoint 629 — Kept AttributeModifier reference ordinals in XML order and deferred the shader import offset until after the inline FX offsets. Heidelberg and Leningrad now match EA manifests, imports and relocations. Formatting, strict Clippy and all 473 Windows x64 tests passed. Verified SDK, project-root and tester copies at SHA-256 `E5C6781C397AC220D625F0410F8E26DEE3CF561D0D8DC68C0EA4BD820B492060`.
 
 - Checkpoint 628 — Map inheritance now checks declarations exported by `all` includes before `instance` includes and gives the earlier instance priority when both define the parent. Seven GameObject payloads match EA across Cannes, Gibraltar and North Sea. The original map reference set retained its matches. DXT1 scoring probes reduced Havana's diagnostic mismatches to nine while introducing regressions across the wider set, so the encoder remains unchanged. Formatting, strict Clippy and all 473 Windows x64 tests passed. Verified SDK, project-root and tester copies at SHA-256 `6F1EE2B842888E9BABA1609998EBDF9EBF5BDF7C816AE9B2655CFFD903ABC83D`.
 

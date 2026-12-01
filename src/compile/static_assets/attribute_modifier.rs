@@ -107,6 +107,7 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
             path,
         )?,
     );
+    let mut shader_import = None;
     for attribute in node
         .attributes()
         .filter(|attr| !attr.value().trim().is_empty())
@@ -118,10 +119,14 @@ pub(super) fn compile(node: Node<'_, '_>, path: &Path) -> io::Result<Marshaled> 
             "Shader" => {
                 let start = data.allocate(44, 4)?;
                 write_import(raw, "ShaderOverride", start, &mut data, &mut result)?;
+                shader_import = result.imports.pop();
             }
             _ => {}
         }
     }
+    // EA keeps the reference ordinals in XML order but visits the indirect
+    // shader import after the two inline FX references.
+    result.imports.extend(shader_import);
     let entries = significant_children(node);
     let start = data.list(48, significant_children(node).count(), 8)?;
     for (i, child) in entries.enumerate() {
