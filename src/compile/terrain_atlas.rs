@@ -238,6 +238,7 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                         let pixels = std::array::from_fn(|i| pixels[index(i)]);
                         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
                         let mut block = encode_terrain_bc3(&pixels, &colors);
+                        bc3_fit::refine_base_rgb_indices(&pixels, &mut block);
                         let alpha = pixels.map(|pixel| normalize_alpha(pixel[3]));
                         bc3_alpha::encode(&alpha, &mut block);
                         block

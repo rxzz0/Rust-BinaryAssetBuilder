@@ -1,4 +1,4 @@
-use super::expand565;
+use super::{Pixel, expand565};
 
 const MAX_CODES: [u16; 3] = [31, 63, 31];
 const SHIFTS: [u16; 3] = [0, 5, 11];
@@ -413,6 +413,41 @@ fn rgb_error(a: [f64; 3], b: [f64; 3]) -> f64 {
     b + g + r
 }
 
+pub(super) fn refine_base_rgb_indices(pixels: &[Pixel; 16], block: &mut [u8; 16]) {
+    let endpoints = rgb_endpoints(block);
+    if endpoints[0] == endpoints[1] || pixels[1..].iter().all(|pixel| pixel[..3] == pixels[0][..3])
+    {
+        return;
+    }
+
+    let palette = rgb_palette(endpoints, false);
+    let mut indices = u32::from_le_bytes(block[12..].try_into().unwrap());
+    let weights = [0.082_f32, 0.6094, 0.3086].map(f64::from);
+    for (texel, &[b, g, r, _]) in pixels.iter().enumerate() {
+        let bytes = [b, g, r].map(f64::from);
+        // EA rescales the normalized source floats before comparing the packed palette.
+        let normalized = [b, g, r].map(|value| f64::from(f32::from(value) / 255.0) * 255.0);
+        let scores = palette.map(|entry| {
+            let [b, g, r] = std::array::from_fn(|i| (normalized[i] - entry[i]) * weights[i]);
+            (r * r + g * g) + b * b
+        });
+        let previous = (indices >> (2 * texel) & 3) as usize;
+        let mut best = previous;
+        for candidate in 0..4 {
+            if scores[candidate] < scores[best] {
+                best = candidate;
+            }
+        }
+        // Preserve the fit's selector when the palette colors are exactly
+        // symmetric around the source pixel.
+        let midpoint = (0..3).all(|i| palette[previous][i] + palette[best][i] == 2.0 * bytes[i]);
+        if scores[best] < scores[previous] - EPSILON && !midpoint {
+            indices = (indices & !(3 << (2 * texel))) | (best as u32) << (2 * texel);
+        }
+    }
+    block[12..].copy_from_slice(&indices.to_le_bytes());
+}
+
 fn refine_rgb_indices(colors: &[[f64; 3]; 16], endpoints: [u16; 2], block: &mut [u8; 16]) {
     let indices = u32::from_le_bytes(block[12..].try_into().unwrap());
     let palette = rgb_palette(endpoints, false);
@@ -462,4 +497,23 @@ fn score_until(
         best.indices |= index << (2 * i);
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_selectors_rescale_bytes_and_preserve_symmetric_midpoints() {
+        let mut pixels = [[103, 0, 0, 0]; 16];
+        pixels[0][2] = 1;
+
+        let mut block = [0; 16];
+        block[8..12].copy_from_slice(&[15, 0, 12, 0]);
+        block[12..].fill(0x55);
+
+        refine_base_rgb_indices(&pixels, &mut block);
+
+        assert_eq!(&block[12..], &[0x57, 0x55, 0x55, 0x55]);
+    }
 }
