@@ -4,7 +4,7 @@
 
 - **Tester handoff.** Keep the project-root `tester` folder current. Replace the executable and Mod Studio script in place whenever verified replacements are ready. Remove superseded tester packages and retain only active probes.
 
-- **Map build parity.** All 28 Surge map overrides build with the shared inheritance and include fixes. With the candidate atlas-size change, 24 controlled comparisons match EA manifests, imports and relocations, plus 39,579 of 39,647 asset payloads. The remaining payloads are 44 DXT1 textures and 24 terrain atlases. Resume the last four EA comparisons and check atlas sizing across row boundaries and over-capacity inputs before installing the candidate. See `target/dxt1-628/latest-summary.txt`, `target/dxt1-628/atlas-fix/comparison.txt` and `target/dxt1-628/run-sizes.py`.
+- **Map build parity.** All 28 controlled Surge comparisons match EA manifests, imports and relocations, plus 45,764 of 45,844 asset payloads. The remaining payloads are 52 DXT1 textures and 28 terrain atlases. Atlas sizing is verified against EA across 31 valid inputs and the 49-tile limit. See `target/dxt1-628/all-map-summary.txt` and `target/dxt1-628/atlas-verify-631.txt`.
 
 - **Surge DXT1 parity.** Keep the seven map textures as the current priority. The native diagnostic with EA's observed palette modes leaves 126 mismatched four-color blocks in five Brighton and Russian Village textures. Changing the endpoint trial order reduces the two Havana textures from 264 to 79 mismatched mixed-mode blocks in the diagnostic. Verify the resulting matches and regressions before changing the shared compiler. Automatic opaque palette mode selection remains open.
 
@@ -23,6 +23,8 @@
 - **Native audio feature gaps.** The WAV compiler supports PCM and XAS, rejects sample-rate conversion, and does not encode EALAYER3 from WAV. Precompiled EALAYER3 assets can be merged.
 
 ## Checkpoints
+
+- Checkpoint 631 — Matched EA's atlas dimensions by choosing the smallest area and the widest equivalent layout. EA ignores the declared size when packing and rejects more than 49 tiles. Rust agrees for both DDS dimensions across 31 EA probes and rejects a 50-tile atlas. Formatting, strict Clippy and all 473 Windows x64 tests passed. Verified SDK, project-root and tester copies at SHA-256 `A2272B84F12580C72839F5B5F2554E44556C0CBF6CFA6A307FF49B0B9CA5D4B9`.
 
 - Checkpoint 630 — Saved the terrain atlas sizing candidate. Deep Ocean now matches EA's 2048×1024 dimensions and its complete manifest, imports and relocations. Formatting, strict Clippy and all 473 Windows x64 tests passed. Stopped the background EA probes on request. The SDK and tester executable remain at checkpoint 629 pending the broader EA sizing check.
 

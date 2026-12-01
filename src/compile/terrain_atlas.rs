@@ -15,7 +15,8 @@ const TILE_SIZE: usize = 256;
 const BORDER: usize = 16;
 const STRIDE: usize = TILE_SIZE + 2 * BORDER;
 const MIP_LEVELS: usize = 5;
-const MAX_SIZE: usize = 8192;
+const MAX_SIZE: usize = 2048;
+const MIN_SIZE: usize = 512;
 
 type Pixel = [u8; 4];
 
@@ -28,9 +29,9 @@ impl Compiler<'_> {
     ) -> io::Result<CompiledAsset> {
         let (name, id) = declaration_id(node, path)?;
         validate_attributes(node, &["id", "AtlasSize", "AllowLossyCompression"], path)?;
-        let nominal = integer(node.attribute("AtlasSize").unwrap_or("2048"), path)? as usize;
-        if nominal > MAX_SIZE {
-            return Err(invalid(path, "terrain atlas size exceeds 8192"));
+        if let Some(size) = node.attribute("AtlasSize") {
+            u16::try_from(integer(size, path)?)
+                .map_err(|_| invalid(path, "terrain AtlasSize exceeds 65535"))?;
         }
         if !matches!(
             node.attribute("AllowLossyCompression")
@@ -44,7 +45,7 @@ impl Compiler<'_> {
         if tiles.is_empty() {
             return Err(invalid(path, "terrain atlas requires at least one tile"));
         }
-        let (width, height) = atlas_dimensions(nominal, tiles.len(), path)?;
+        let (width, height) = atlas_dimensions(tiles.len(), path)?;
         let mut base = vec![[0; 4]; width * height];
         let mut normal = vec![[0; 4]; width * height];
         let columns = width / STRIDE;
@@ -147,22 +148,25 @@ fn integer(text: &str, path: &Path) -> io::Result<u32> {
         .map_err(|_| invalid(path, format!("invalid terrain atlas number {text:?}")))
 }
 
-fn atlas_dimensions(nominal: usize, count: usize, path: &Path) -> io::Result<(usize, usize)> {
-    let nominal = nominal.next_power_of_two().max(512);
-    let (mut width, mut height) = (nominal, nominal);
-    while (width / STRIDE) * (height / STRIDE) < count {
-        if width == height {
-            width *= 2;
-        } else {
-            height *= 2;
-        }
-        if width > MAX_SIZE || height > MAX_SIZE {
-            return Err(invalid(path, "terrain tiles exceed the maximum atlas size"));
+fn atlas_dimensions(count: usize, path: &Path) -> io::Result<(usize, usize)> {
+    let max_tiles = (MAX_SIZE / STRIDE).pow(2);
+    if count > max_tiles {
+        return Err(invalid(
+            path,
+            format!("terrain atlas has {count} tiles, maximum is {max_tiles}"),
+        ));
+    }
+
+    // EA chooses the smallest atlas by area, using the widest layout for ties.
+    let mut best = (MAX_SIZE, MAX_SIZE);
+    for width in [MAX_SIZE, MAX_SIZE / 2, MIN_SIZE] {
+        let rows = count.div_ceil(width / STRIDE);
+        let height = (rows * STRIDE).next_power_of_two().max(MIN_SIZE);
+        if height <= MAX_SIZE && width * height < best.0 * best.1 {
+            best = (width, height);
         }
     }
-    let rows = count.div_ceil(width / STRIDE);
-    let used_height = (rows * STRIDE).next_power_of_two().max(512);
-    Ok((width, used_height))
+    Ok(best)
 }
 
 fn copy_tile(pixels: &mut [Pixel], width: usize, x: usize, y: usize, tile: &[Pixel]) {
@@ -600,11 +604,22 @@ mod tests {
     #[test]
     fn terrain_atlas_wraps_tile_edges_and_writes_dds_mips() {
         let path = Path::new("atlas.xml");
-        assert_eq!(atlas_dimensions(512, 1, path).unwrap(), (512, 512));
-        assert_eq!(atlas_dimensions(512, 3, path).unwrap(), (1024, 512));
-        assert_eq!(atlas_dimensions(512, 4, path).unwrap(), (1024, 1024));
-        assert_eq!(atlas_dimensions(2048, 12, path).unwrap(), (2048, 1024));
-        assert_eq!(atlas_dimensions(2048, 27, path).unwrap(), (2048, 2048));
+        for (count, dimensions) in [
+            (1, (512, 512)),
+            (2, (1024, 512)),
+            (3, (1024, 512)),
+            (4, (2048, 512)),
+            (7, (2048, 512)),
+            (8, (1024, 1024)),
+            (9, (1024, 1024)),
+            (10, (2048, 1024)),
+            (21, (2048, 1024)),
+            (22, (2048, 2048)),
+            (49, (2048, 2048)),
+        ] {
+            assert_eq!(atlas_dimensions(count, path).unwrap(), dimensions);
+        }
+        assert!(atlas_dimensions(50, path).is_err());
 
         let tile: Vec<Pixel> = (0..TILE_SIZE)
             .flat_map(|y| (0..TILE_SIZE).map(move |x| [x as u8, y as u8, 0, 255]))
