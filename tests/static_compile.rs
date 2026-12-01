@@ -4214,6 +4214,53 @@ fn maps_link_worldbuilder_models_and_keep_local_overrides() {
 }
 
 #[test]
+fn map_inheritance_uses_the_first_direct_instance_include() {
+    let root = scratch_root();
+    copy_bundled_sdk_schema(Path::new(env!("CARGO_MANIFEST_DIR")), &root);
+    let stock = compile_static_without_includes(&root);
+    fs::write(root.join("worldbuilder.manifest"), stock.manifest).unwrap();
+    let declaration = |body: &str| {
+        format!("<AssetDeclaration xmlns=\"uri:ea.com:eala:asset\">{body}</AssetDeclaration>")
+    };
+    fs::write(root.join("base.xml"), declaration(r#"
+        <GameObject id="Parent" EnergyProduction="11"><Body><PropBody id="Body"/></Body></GameObject>
+    "#)).unwrap();
+    fs::write(
+        root.join("override.xml"),
+        declaration(
+            r#"
+        <Includes><Include type="instance" source="base.xml"/></Includes>
+        <GameObject id="Parent" inheritFrom="Parent" EnergyProduction="22"/>
+    "#,
+        ),
+    )
+    .unwrap();
+    let map = root.join("map.xml");
+    let compile = |sources: &[&str]| {
+        let includes: String = sources
+            .iter()
+            .map(|source| format!(r#"<Include type="instance" source="{source}"/>"#))
+            .collect();
+        fs::write(
+            &map,
+            declaration(&format!(
+                r#"
+            <Includes>{includes}</Includes>
+            <GameObject id="Parent" inheritFrom="Parent"/>
+        "#
+            )),
+        )
+        .unwrap();
+        compile_map(&map, &root, &root).unwrap().files.bin
+    };
+    let base = compile(&["base.xml"]);
+    let overridden = compile(&["override.xml"]);
+    assert_ne!(base, overridden);
+    assert_eq!(base, compile(&["base.xml", "override.xml"]));
+    assert_eq!(overridden, compile(&["override.xml", "base.xml"]));
+}
+
+#[test]
 fn map_inheritance_removes_choice_modules_by_id_even_with_an_unknown_tag() {
     let root = scratch_root();
     copy_bundled_sdk_schema(Path::new(env!("CARGO_MANIFEST_DIR")), &root);

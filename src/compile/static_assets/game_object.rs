@@ -395,32 +395,35 @@ impl Compiler<'_> {
             }
         }
         let candidate = if self.reference_mode == crate::compile::ReferenceMode::Map {
-            // A document can expose declarations through nested all-includes.
-            // Instance includes of those children are only visible to the child.
-            let mut pending = instance_paths;
-            pending.extend(
-                self.map_all_includes
-                    .get(path)
-                    .into_iter()
-                    .flatten()
-                    .cloned(),
-            );
-            let mut reachable = std::collections::HashSet::new();
-            while let Some(candidate) = pending.pop() {
-                if reachable.insert(candidate.clone()) {
-                    pending.extend(
-                        self.map_all_includes
-                            .get(&candidate)
-                            .into_iter()
-                            .flatten()
-                            .cloned(),
-                    );
+            let include_group = |mut pending: Vec<PathBuf>| {
+                let mut reachable = std::collections::HashSet::new();
+                while let Some(candidate) = pending.pop() {
+                    if reachable.insert(candidate.clone()) {
+                        pending.extend(
+                            self.map_all_includes
+                                .get(&candidate)
+                                .into_iter()
+                                .flatten()
+                                .cloned(),
+                        );
+                    }
                 }
-            }
+                reachable
+            };
+            let all = include_group(self.map_all_includes.get(path).cloned().unwrap_or_default());
             parents().find_map(|parent_id| {
-                Self::map_candidate(self.tentative.get(&parent_id).into_iter().flatten().filter(
-                    |candidate| candidate.path != path && reachable.contains(&candidate.path),
-                ))
+                let candidates = || self.tentative.get(&parent_id).into_iter().flatten();
+                Self::map_candidate(candidates().filter(|candidate| all.contains(&candidate.path)))
+                    .or_else(|| {
+                        // EA checks all-includes first, then instance includes in
+                        // declaration order. A later instance may also override the ID.
+                        instance_paths.iter().find_map(|include| {
+                            let group = include_group(vec![include.clone()]);
+                            Self::map_candidate(
+                                candidates().filter(|candidate| group.contains(&candidate.path)),
+                            )
+                        })
+                    })
             })
         } else {
             parents()
