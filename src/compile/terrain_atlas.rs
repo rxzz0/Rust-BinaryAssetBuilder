@@ -160,7 +160,9 @@ fn atlas_dimensions(nominal: usize, count: usize, path: &Path) -> io::Result<(us
             return Err(invalid(path, "terrain tiles exceed the maximum atlas size"));
         }
     }
-    Ok((width, height))
+    let rows = count.div_ceil(width / STRIDE);
+    let used_height = (rows * STRIDE).next_power_of_two().max(512);
+    Ok((width, used_height))
 }
 
 fn copy_tile(pixels: &mut [Pixel], width: usize, x: usize, y: usize, tile: &[Pixel]) {
@@ -601,6 +603,8 @@ mod tests {
         assert_eq!(atlas_dimensions(512, 1, path).unwrap(), (512, 512));
         assert_eq!(atlas_dimensions(512, 3, path).unwrap(), (1024, 512));
         assert_eq!(atlas_dimensions(512, 4, path).unwrap(), (1024, 1024));
+        assert_eq!(atlas_dimensions(2048, 12, path).unwrap(), (2048, 1024));
+        assert_eq!(atlas_dimensions(2048, 27, path).unwrap(), (2048, 2048));
 
         let tile: Vec<Pixel> = (0..TILE_SIZE)
             .flat_map(|y| (0..TILE_SIZE).map(move |x| [x as u8, y as u8, 0, 255]))
