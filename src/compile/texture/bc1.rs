@@ -30,7 +30,7 @@ impl Candidate {
         }
     }
 
-    fn palette(self, rounded_thirds: bool) -> [Color; 4] {
+    fn packed_palette(self, rounded_thirds: bool) -> [[u16; 3]; 4] {
         let [a, b] = self
             .endpoints
             .map(|color| std::array::from_fn::<_, 3, _>(|i| expand(color[i], i)));
@@ -44,7 +44,12 @@ impl Candidate {
                 palette[2][i] = (a[i] + b[i]) / 2;
             }
         }
-        palette.map(|color| std::array::from_fn(|i| f64::from(color[i]) * WEIGHTS[i] / 255.0))
+        palette
+    }
+
+    fn palette(self, rounded_thirds: bool) -> [Color; 4] {
+        self.packed_palette(rounded_thirds)
+            .map(|color| std::array::from_fn(|i| f64::from(color[i]) * WEIGHTS[i] / 255.0))
     }
 
     fn pack(self, block_width: usize, block_height: usize) -> [u8; 8] {
@@ -243,7 +248,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     };
     if mode == Mode::Dxt1ThreeColor {
         let mut best = slow(3);
-        let quick = fast(rgb, 3);
+        let quick = fast(rgb, 3, 2);
         if color_error(quick, points, frequency) < color_error(best, points, frequency) {
             best = quick;
         }
@@ -260,7 +265,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     }
     let mut best = slow(4);
     let mut error = color_error(best, points, frequency);
-    for candidate in [slow(3), fast(rgb, 3), fast(rgb, 4)] {
+    for candidate in [slow(3), fast(rgb, 3, 2), fast(rgb, 4, 2)] {
         if explicit_alpha && candidate.colors == 3 {
             continue;
         }
@@ -562,6 +567,57 @@ pub(in crate::compile) fn quantize_terrain_pair(
     [candidate.endpoints[1], candidate.endpoints[0]].map(pack_endpoint)
 }
 
+pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
+    let rgb = bgr.map(|[b, g, r]| [r, g, b]);
+    let mut points = [[0.0; 3]; 16];
+    let mut samples = [[0.0; 3]; 16];
+    let mut counts = [0.0; 16];
+    let mut members = [0; 16];
+    let mut len = 0;
+    for (member, rgb) in members.iter_mut().zip(rgb) {
+        let color = weighted(rgb);
+        let index = points[..len].iter().position(|&point| point == color);
+        *member = index.unwrap_or(len);
+        if index.is_none() {
+            points[len] = color;
+            samples[len] = rgb.map(|channel| channel * 255.0);
+            len += 1;
+        }
+        counts[*member] += 1.0;
+    }
+    let points = &points[..len];
+    let counts = &counts[..len];
+    let range = fast(&rgb, 4, 9);
+    let fit = fit_colors(points, counts, 4);
+    let (mut search, _) = quantize(fit.endpoints, points, counts, 4);
+    let score = |candidate: Candidate| {
+        let palette = candidate.packed_palette(false);
+        let mut selectors = [0; 16];
+        let mut error = 0.0;
+        for (i, (&point, &count)) in samples.iter().zip(counts).enumerate() {
+            let mut distance = f64::INFINITY;
+            for (j, entry) in palette.iter().enumerate() {
+                let delta = std::array::from_fn(|k| (point[k] - f64::from(entry[k])) * WEIGHTS[k]);
+                let candidate_error = dot(delta, delta);
+                if candidate_error < distance {
+                    distance = candidate_error;
+                    selectors[i] = j as u8;
+                }
+            }
+            error += distance * count;
+        }
+        (error, selectors)
+    };
+    let (search_error, selectors) = score(search);
+    if search_error <= score(range).0 + 1e-8 {
+        search.selectors = members.map(|member| selectors[member]);
+        search.pack(4, 4)
+    } else {
+        // The range fit keeps its projected selectors after the packed-palette comparison.
+        range.pack(4, 4)
+    }
+}
+
 fn quantize(
     endpoints: [Color; 2],
     points: &[Color],
@@ -726,7 +782,7 @@ fn solid_grid() -> &'static SolidGrid {
     })
 }
 
-fn fast(rgb: &[Color], colors: usize) -> Candidate {
+fn fast(rgb: &[Color], colors: usize, iterations: usize) -> Candidate {
     let round = |x: f64| x as f32 as f64;
     let dot_single =
         |a: Color, b: Color| round(round(round(a[0] * b[0]) + a[1] * b[1]) + a[2] * b[2]);
@@ -765,7 +821,7 @@ fn fast(rgb: &[Color], colors: usize) -> Candidate {
             }
         }
     }
-    let axis = principal_axis(matrix, 2, true);
+    let axis = principal_axis(matrix, iterations, true);
     if axis == [0.0; 3] {
         return solid();
     }

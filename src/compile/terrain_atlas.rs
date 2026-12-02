@@ -218,26 +218,31 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                         }),
                     )
                 });
-                let alpha = filtered_triangle(&pixels, width, height, scale, |pixel| {
-                    [f32::from(pixel[3]) / 255.0]
+                let filtered = filtered_triangle(&pixels, width, height, scale, |pixel| {
+                    pixel.map(|channel| f32::from(channel) / 255.0)
                 });
-                (colors, alpha)
+                (colors, filtered)
             });
             for y in (0..mip_height).step_by(4) {
                 for x in (0..mip_width).step_by(4) {
                     let index = |i: usize| (y + i / 4) * mip_width + x + i % 4;
-                    let block = if let Some((mip, alpha)) = &mip {
+                    let block = if let Some((mip, filtered)) = &mip {
                         let samples: [_; 16] = std::array::from_fn(|i| mip[index(i)]);
                         let rounded = samples.map(|(pixel, _)| pixel);
                         let colors = samples.map(|(_, rgb)| rgb.map(f64::from));
-                        let mut block = encode_terrain_bc3(&rounded, &colors, false);
-                        let alpha = std::array::from_fn(|i| f64::from(alpha[index(i)][0]));
+                        let normalized = std::array::from_fn(|i| {
+                            let [b, g, r, _] = filtered[index(i)];
+                            [b, g, r].map(f64::from)
+                        });
+                        let mut block = encode_terrain_bc3(&rounded, &colors, &normalized);
+                        let alpha = std::array::from_fn(|i| f64::from(filtered[index(i)][3]));
                         bc3_alpha::encode(&alpha, &mut block);
                         block
                     } else {
                         let pixels = std::array::from_fn(|i| pixels[index(i)]);
                         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
-                        let mut block = encode_terrain_bc3(&pixels, &colors, true);
+                        let normalized = colors.map(|p| p.map(|x| f64::from(x as f32 / 255.0)));
+                        let mut block = encode_terrain_bc3(&pixels, &colors, &normalized);
                         let alpha = pixels.map(|pixel| normalize_alpha(pixel[3]));
                         bc3_alpha::encode(&alpha, &mut block);
                         block
@@ -259,14 +264,24 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
     (out.len() - start) as u32
 }
 
-fn encode_terrain_bc3(pixels: &[Pixel; 16], colors: &[[f64; 3]; 16], base_mip: bool) -> [u8; 16] {
+fn encode_terrain_bc3(
+    pixels: &[Pixel; 16],
+    colors: &[[f64; 3]; 16],
+    normalized: &[[f64; 3]; 16],
+) -> [u8; 16] {
     let mut block = encode_bc3(pixels);
-    if colors[1..].iter().all(|color| *color == colors[0]) {
-        if colors[0].iter().all(|value| value.fract() == 0.0) {
-            fit_solid_rgb(pixels, &mut block);
+    let second = colors[1..].iter().find(|&&color| color != colors[0]);
+    if let Some(&second) = second {
+        if colors
+            .iter()
+            .any(|&color| color != colors[0] && color != second)
+        {
+            block[8..].copy_from_slice(&crate::compile::texture::bc1::fit_terrain_rgb(normalized));
+        } else {
+            bc3_fit::write_two_color_rgb(colors, [colors[0], second], &mut block);
         }
-    } else if !bc3_fit::fit_rgb(colors, &mut block) && base_mip {
-        bc3_fit::refine_base_rgb_indices(pixels, &mut block);
+    } else if colors[0].iter().all(|value| value.fract() == 0.0) {
+        fit_solid_rgb(pixels, &mut block);
     }
     block
 }
@@ -799,7 +814,11 @@ mod tests {
             [126, 116, 248],
         ];
         let pixels = colors.map(|[b, g, r]| [b, g, r, 255]);
-        let block = encode_terrain_bc3(&pixels, &colors.map(|color| color.map(f64::from)), false);
+        let block = encode_terrain_bc3(
+            &pixels,
+            &colors.map(|color| color.map(f64::from)),
+            &colors.map(|color| color.map(|x| f64::from(x) / 255.0)),
+        );
         assert_eq!(
             &block[8..],
             &[0x8f, 0xd3, 0xec, 0x89, 0xd5, 0xbf, 0x2a, 0x00]
@@ -845,7 +864,11 @@ mod tests {
             let [b, g, r] = color.map(|value| value.round() as u8);
             [b, g, r, 255]
         });
-        let block = encode_terrain_bc3(&pixels, &colors, false);
+        let block = encode_terrain_bc3(
+            &pixels,
+            &colors,
+            &colors.map(|color| color.map(|x| x / 255.0)),
+        );
         assert_eq!(&block[8..], &[0x41, 0x18, 0, 0, 0x54, 0x54, 0x54, 0x54]);
     }
 
@@ -855,7 +878,11 @@ mod tests {
         colors[0] = [0.5, 1.0, 2.5625];
         let pixels =
             colors.map(|[b, g, r]| [b.round() as u8, g.round() as u8, r.round() as u8, 255]);
-        let block = encode_terrain_bc3(&pixels, &colors, false);
+        let block = encode_terrain_bc3(
+            &pixels,
+            &colors,
+            &colors.map(|color| color.map(|x| x / 255.0)),
+        );
         assert_eq!(&block[8..], &[0x20, 0x08, 0, 0, 0x57, 0x55, 0x55, 0x55]);
     }
 
@@ -863,7 +890,11 @@ mod tests {
     fn terrain_bc3_fits_both_endpoints_of_a_narrow_color_block() {
         let pixels = std::array::from_fn(|i| [158, 240 + (i % 4) as u8, 240 + (i / 4) as u8, 255]);
         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
-        let block = encode_terrain_bc3(&pixels, &colors, false);
+        let block = encode_terrain_bc3(
+            &pixels,
+            &colors,
+            &colors.map(|color| color.map(|x| x / 255.0)),
+        );
         assert_eq!(
             &block[8..],
             &[0x73, 0xf7, 0x93, 0xef, 0x5f, 0x7f, 0x7e, 0x7e]
@@ -874,7 +905,11 @@ mod tests {
     fn terrain_bc3_can_interpolate_a_constant_channel() {
         let pixels = std::array::from_fn(|i| [158, 60 + (i % 4) as u8, 240 + (i / 4) as u8, 255]);
         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
-        let block = encode_terrain_bc3(&pixels, &colors, false);
+        let block = encode_terrain_bc3(
+            &pixels,
+            &colors,
+            &colors.map(|color| color.map(|x| x / 255.0)),
+        );
         assert_eq!(
             &block[8..],
             &[0x14, 0xf2, 0xf3, 0xe9, 0xfd, 0xbf, 0xbf, 0xaf]
@@ -885,7 +920,11 @@ mod tests {
     fn terrain_bc3_refines_multiple_channels_together() {
         let pixels = std::array::from_fn(|i| [128, 68 + (i % 4) as u8, 4 + (i / 4) as u8, 255]);
         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
-        let block = encode_terrain_bc3(&pixels, &colors, false);
+        let block = encode_terrain_bc3(
+            &pixels,
+            &colors,
+            &colors.map(|color| color.map(|x| x / 255.0)),
+        );
         assert_eq!(
             &block[8..],
             &[0x50, 0x0a, 0x0f, 0x02, 0xab, 0xab, 0xaa, 0xaa]
@@ -902,7 +941,11 @@ mod tests {
         });
         let pixels =
             colors.map(|[b, g, r]| [b.round() as u8, g.round() as u8, r.round() as u8, 255]);
-        let block = encode_terrain_bc3(&pixels, &colors, false);
+        let block = encode_terrain_bc3(
+            &pixels,
+            &colors,
+            &colors.map(|color| color.map(|x| x / 255.0)),
+        );
         assert_eq!(
             &block[8..],
             &[0xd3, 0xf1, 0x13, 0xea, 0xfa, 0xe8, 0xe8, 0xe8]
