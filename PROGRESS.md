@@ -2,6 +2,10 @@
 
 ## Open work
 
+- **Map build performance.** Map builds take a long time. Profile the map build stages in a later pass.
+
+- **BIG packing performance.** The SDK's `MakeBig.exe` is slow. Build a faster standalone `make-big.exe` using the existing Rust packer, benchmark it against EA's tool, and verify byte-identical archives for the SDK build paths.
+
 - **Tester handoff.** Keep the project-root `tester` folder current. Replace the executable and Mod Studio script in place whenever verified replacements are ready. Remove superseded tester packages and retain only active probes.
 
 - **Map build parity.** All 28 controlled Surge comparisons match EA manifests, imports and relocations. The remaining payloads are 52 DXT1 textures and seven DXT5 terrain atlases. Atlas sizing is verified against EA across 31 valid inputs and the 49-tile limit. See `target/native-edge-647/map-compare.txt` and `target/dxt1-628/atlas-verify-631.txt`.
