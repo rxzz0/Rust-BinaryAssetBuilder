@@ -1695,6 +1695,53 @@ fn static_xpointer_child_selection_matches_ea() {
 }
 
 #[test]
+fn static_xinclude_expands_only_the_selected_fallback_and_text() {
+    let root = scratch_root();
+    let input = root.join("probe.xml");
+    fs::write(
+        root.join("videos.xml"),
+        r#"<Fragment xmlns="uri:ea.com:eala:asset">
+            <Video id="First" Filename="first.bik"/>
+            <Video id="Second" Filename="second.bik"/>
+        </Fragment>"#,
+    )
+    .unwrap();
+    fs::write(root.join("command.txt"), "Command_Test").unwrap();
+    let compile = |body: &str| {
+        fs::write(
+            &input,
+            format!(
+                r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset" xmlns:xi="http://www.w3.org/2001/XInclude">
+                    <LogicCommand id="Command_Test" Type="ATTACK_MOVE"/>
+                    {body}
+                </AssetDeclaration>"#
+            ),
+        )
+        .unwrap();
+        compile_static(&input, &root, &root).unwrap()
+    };
+    let expanded = compile(
+        r#"<xi:include href="missing.xml">
+                <xi:fallback>
+                    <xi:include href="videos.xml" xpointer="xmlns(n=uri:ea.com:eala:asset) xpointer(/n:Fragment/n:Video[2])">
+                        <xi:fallback><xi:include href="unused.xml"/></xi:fallback>
+                    </xi:include>
+                </xi:fallback>
+            </xi:include>
+            <LogicCommandSet id="Commands"><Cmd><xi:include href="command.txt" parse="text"/></Cmd></LogicCommandSet>"#,
+    );
+    let literal = compile(
+        r#"<Video id="Second" Filename="second.bik" xml:base="videos.xml"/>
+            <LogicCommandSet id="Commands"><Cmd>Command_Test</Cmd></LogicCommandSet>"#,
+    );
+    assert_eq!(expanded.manifest, literal.manifest);
+    assert_eq!(expanded.files.bin, literal.files.bin);
+    assert_eq!(expanded.files.imp, literal.files.imp);
+    assert_eq!(expanded.files.relo, literal.files.relo);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn static_animation_script_line_endings_match_ea() {
     let root = scratch_root();
     let input = root.join("probe.xml");

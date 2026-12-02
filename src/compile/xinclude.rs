@@ -31,24 +31,35 @@ impl Compiler<'_> {
         let document = Document::parse(&xml).map_err(|error| invalid(path, error))?;
         let mut includes = document
             .descendants()
-            .filter(|node| node.tag_name().namespace() == Some(XI_NS))
+            .filter(|node| {
+                node.tag_name().namespace() == Some(XI_NS)
+                    && !node
+                        .ancestors()
+                        .skip(1)
+                        .any(|ancestor| ancestor.tag_name().namespace() == Some(XI_NS))
+            })
             .peekable();
         if includes.peek().is_none() {
             return Ok(xml);
         }
         let mut expanded = String::with_capacity(xml.len());
         let mut copied = 0;
+        let mut used_fallback = false;
         for include in includes {
+            let parse = include.attribute("parse").unwrap_or("xml");
+            let mut children = include.children().filter(Node::is_element);
+            let fallback = children.next();
             if !include.has_tag_name((XI_NS, "include"))
                 || include.attributes().any(|attr| {
                     attr.namespace().is_some()
                         || !matches!(attr.name(), "href" | "parse" | "xpointer")
                 })
-                || !matches!(include.attribute("parse"), None | Some("xml"))
+                || !matches!(parse, "xml" | "text")
+                || (parse == "text" && include.attribute("xpointer").is_some())
+                || fallback.is_some_and(|node| !node.has_tag_name((XI_NS, "fallback")))
+                || children.next().is_some()
                 || include.children().any(|child| {
-                    child.is_element()
-                        || child.is_text()
-                            && child.text().is_some_and(|text| !text.trim().is_empty())
+                    child.is_text() && child.text().is_some_and(|text| !text.trim().is_empty())
                 })
             {
                 return Err(invalid(path, "expected an XML xi:include"));
@@ -57,15 +68,40 @@ impl Compiler<'_> {
             if href.contains('#') {
                 return Err(invalid(path, "XInclude fragment selectors are unsupported"));
             }
-            let target = self.resolve(path, href)?;
             let range = include.range();
             expanded.push_str(&xml[copied..range.start]);
-            let fragment = self.xml_fragment(path, &target, href, include, chain)?;
-            expanded.push_str(&fragment);
+            let fragment = self.resolve(path, href).and_then(|target| {
+                if parse == "text" {
+                    let text = read_with_context(&target, fs::read_to_string)?;
+                    let mut fragment = String::new();
+                    escape_xml(text.trim_start_matches('\u{feff}'), false, &mut fragment);
+                    Ok(fragment)
+                } else {
+                    self.xml_fragment(path, &target, href, include, chain)
+                }
+            });
+            match (fragment, fallback) {
+                (Ok(fragment), _) => expanded.push_str(&fragment),
+                (Err(error), Some(fallback)) if error.kind() == io::ErrorKind::NotFound => {
+                    used_fallback = true;
+                    for child in fallback.children() {
+                        if child.is_element() {
+                            write_fragment(child, include, None, &mut expanded);
+                        } else {
+                            expanded.push_str(&xml[child.range()]);
+                        }
+                    }
+                }
+                (Err(error), _) => return Err(error),
+            }
             copied = range.end;
         }
         expanded.push_str(&xml[copied..]);
-        Ok(expanded.into())
+        if used_fallback {
+            self.expand_xml_includes(path, expanded.into(), chain)
+        } else {
+            Ok(expanded.into())
+        }
     }
 
     fn xml_fragment(
@@ -96,8 +132,9 @@ impl Compiler<'_> {
             xml
         };
         chain.push(path.to_path_buf());
-        let xml = self.expand_xml_includes(path, xml, chain)?;
+        let xml = self.expand_xml_includes(path, xml, chain);
         chain.pop();
+        let xml = xml?;
         let document = Document::parse(&xml).map_err(|error| invalid(path, error))?;
         let root = document.root_element();
         let base = if let Some((alias, relative)) = href.split_once(':') {
@@ -112,64 +149,120 @@ impl Compiler<'_> {
         };
         let mut expanded = String::new();
         if let Some(pointer) = include.attribute("xpointer") {
-            if !matches_root(pointer, root)
-                .ok_or_else(|| invalid(including, format!("unsupported XPointer {pointer:?}")))?
-            {
-                return Err(invalid(
-                    including,
-                    format!("XPointer {pointer:?} does not match {}", path.display()),
-                ));
-            }
-            let mut children = root.children().filter(Node::is_element).peekable();
-            if children.peek().is_none() {
-                return Err(invalid(
-                    including,
+            let selected = select_elements(pointer, root)
+                .ok_or_else(|| invalid(including, format!("unsupported XPointer {pointer:?}")))?;
+            if selected.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
                     format!(
-                        "XPointer {pointer:?} selected no elements in {}",
+                        "{} (XPointer {pointer:?} selected no elements in {})",
+                        including.display(),
                         path.display()
                     ),
                 ));
             }
-            for child in children {
-                write_fragment(child, include, &base, &mut expanded);
+            for child in selected {
+                write_fragment(child, include, Some(&base), &mut expanded);
             }
         } else {
-            write_fragment(root, include, &base, &mut expanded);
+            write_fragment(root, include, Some(&base), &mut expanded);
         }
         Ok(expanded)
     }
 }
 
-fn matches_root(mut pointer: &str, root: Node<'_, '_>) -> Option<bool> {
+fn select_elements<'a, 'input>(
+    mut pointer: &str,
+    root: Node<'a, 'input>,
+) -> Option<Vec<Node<'a, 'input>>> {
     pointer = pointer.trim();
-    let mut binding = None;
-    if let Some(declaration) = pointer.strip_prefix("xmlns(") {
+    let mut bindings = Vec::new();
+    while let Some(declaration) = pointer.strip_prefix("xmlns(") {
         let (declaration, rest) = declaration.split_once(')')?;
         let (prefix, uri) = declaration.split_once('=')?;
-        binding = Some((prefix.trim(), uri.trim()));
+        bindings.push((prefix.trim(), uri.trim()));
         pointer = rest.trim_start();
     }
-    let (name, axis) = pointer
+    let mut parts = pointer
         .strip_prefix("xpointer(/")?
         .strip_suffix(')')?
-        .split_once('/')?;
-    if !matches!(axis, "child::*" | "*") {
-        return None;
+        .split('/');
+    let first = PointerStep::parse(parts.next()?, &bindings)?;
+    let mut selected = Vec::new();
+    if first.matches(root) && matches!(first.index, None | Some(1)) {
+        selected.push(root);
     }
-    let (name, namespace) = match name.split_once(':') {
-        Some((prefix, name)) => {
-            let (bound_prefix, uri) = binding?;
-            if prefix != bound_prefix {
-                return None;
+    for part in parts {
+        let step = PointerStep::parse(part, &bindings)?;
+        let mut next = Vec::new();
+        for parent in selected {
+            let mut children = parent.children().filter(|child| step.matches(*child));
+            if let Some(index) = step.index {
+                next.extend(index.checked_sub(1).and_then(|i| children.nth(i)));
+            } else {
+                next.extend(children);
             }
-            (name, Some(uri))
         }
-        None => (name, None),
-    };
-    Some(root.tag_name().name() == name && root.tag_name().namespace() == namespace)
+        selected = next;
+    }
+    Some(selected)
 }
 
-fn write_fragment(node: Node<'_, '_>, include: Node<'_, '_>, base: &str, expanded: &mut String) {
+struct PointerStep<'a> {
+    name: &'a str,
+    namespace: Option<&'a str>,
+    index: Option<usize>,
+}
+
+impl<'a> PointerStep<'a> {
+    fn parse(step: &'a str, bindings: &[(&str, &'a str)]) -> Option<Self> {
+        let step = step.trim();
+        let step = step.strip_prefix("child::").unwrap_or(step);
+        let (name, index) = match step.split_once('[') {
+            Some((name, index)) => (
+                name.trim_end(),
+                Some(index.strip_suffix(']')?.trim().parse().ok()?),
+            ),
+            None => (step, None),
+        };
+        let (name, namespace) = if let Some((prefix, name)) = name.split_once(':') {
+            let (_, uri) = bindings.iter().rev().find(|(bound, _)| *bound == prefix)?;
+            (name, Some(*uri))
+        } else {
+            (name, None)
+        };
+        if name != "*" {
+            let mut characters = name.chars();
+            let first = characters.next()?;
+            if (first != '_' && !first.is_alphabetic())
+                || characters.any(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            name,
+            namespace,
+            index,
+        })
+    }
+
+    fn matches(&self, node: Node<'_, '_>) -> bool {
+        node.is_element()
+            && if self.name == "*" {
+                self.namespace.is_none() || node.tag_name().namespace() == self.namespace
+            } else {
+                node.tag_name().name() == self.name && node.tag_name().namespace() == self.namespace
+            }
+    }
+}
+
+fn write_fragment(
+    node: Node<'_, '_>,
+    include: Node<'_, '_>,
+    base: Option<&str>,
+    expanded: &mut String,
+) {
     let input = node.document().input_text();
     let range = node.range();
     let fragment = &input[range.clone()];
@@ -230,14 +323,17 @@ fn write_fragment(node: Node<'_, '_>, include: Node<'_, '_>, base: &str, expande
             }
         }
     }
-    if node.attribute((XML_NS, "base")).is_none() {
+    if let Some(base) = base
+        && node.attribute((XML_NS, "base")).is_none()
+    {
         expanded.push_str(" xml:base=\"");
         escape_xml(base, true, expanded);
         expanded.push('"');
     }
     let mut copied = range.start + insert;
     for script in node.descendants().filter(|child| {
-        child.has_tag_name((SAGE_NS, "Script"))
+        base.is_some()
+            && child.has_tag_name((SAGE_NS, "Script"))
             && (child
                 .parent_element()
                 .is_some_and(|parent| parent.has_tag_name((SAGE_NS, "AnimationState")))
