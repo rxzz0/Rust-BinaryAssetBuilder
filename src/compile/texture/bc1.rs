@@ -11,6 +11,7 @@ const MAX_CODE: Endpoint = [31, 63, 31];
 pub(super) enum Mode {
     Dxt1,
     Dxt1ThreeColor,
+    Dxt1Alpha,
     Dxt3,
     Dxt5,
 }
@@ -64,13 +65,29 @@ impl Candidate {
     }
 
     fn pack(self, block_width: usize, block_height: usize) -> [u8; 8] {
+        self.pack_with_mask(block_width, block_height, None)
+    }
+
+    fn pack_with_mask(
+        self,
+        block_width: usize,
+        block_height: usize,
+        transparent: Option<u16>,
+    ) -> [u8; 8] {
         let [mut a, mut b] = self.endpoints.map(pack_endpoint);
         let mut selectors = self.selectors;
+        let equal_alpha_endpoints = a == b && transparent.is_some();
         if a == b {
-            a = a.wrapping_add(1);
-            selectors.fill(1);
+            if equal_alpha_endpoints {
+                b = b.wrapping_add(1);
+                selectors.fill(0);
+            } else {
+                a = a.wrapping_add(1);
+                selectors.fill(1);
+            }
         }
-        let swap = (self.colors == 4 && a < b) || (self.colors == 3 && a > b);
+        let swap =
+            !equal_alpha_endpoints && ((self.colors == 4 && a < b) || (self.colors == 3 && a > b));
         if swap {
             std::mem::swap(&mut a, &mut b);
         }
@@ -83,7 +100,9 @@ impl Candidate {
                     } else {
                         let index = y.min(block_height - 1) * block_width + x.min(block_width - 1);
                         let selector = selectors[index];
-                        if swap && (self.colors == 4 || selector < 2) {
+                        if transparent.is_some_and(|mask| mask & (1 << index) != 0) {
+                            3
+                        } else if swap && (self.colors == 4 || selector < 2) {
                             selector ^ 1
                         } else {
                             selector
@@ -118,7 +137,8 @@ pub(super) fn append_levels(
     dds.try_reserve_exact(size)
         .map_err(|_| "compressed DDS is too large")?;
 
-    append_image(dds, width, height, mode, |index| {
+    let mut allow_four_colors = true;
+    append_image(dds, width, height, mode, &mut allow_four_colors, |index| {
         pixels[index].map(|channel| f32::from(channel) / 255.0)
     });
     let mut mip = Vec::new();
@@ -131,7 +151,14 @@ pub(super) fn append_levels(
         resize::filter_mip(pixels, width, height, mip_width, mip_height, |pixel| {
             mip.push(pixel)
         });
-        append_image(dds, mip_width, mip_height, mode, |index| mip[index]);
+        append_image(
+            dds,
+            mip_width,
+            mip_height,
+            mode,
+            &mut allow_four_colors,
+            |index| mip[index],
+        );
     }
     Ok(())
 }
@@ -141,6 +168,7 @@ fn append_image(
     width: usize,
     height: usize,
     mode: Mode,
+    allow_four_colors: &mut bool,
     pixel: impl Fn(usize) -> [f32; 4],
 ) {
     for y in (0..height).step_by(4) {
@@ -181,7 +209,15 @@ fn append_image(
                 dds.extend_from_slice(&block[..8]);
             }
             let count = block_width * block_height;
-            let color = if mode.has_explicit_alpha()
+            let color = if mode == Mode::Dxt1Alpha {
+                encode_punch_through(
+                    &rgb[..count],
+                    &alpha[..count],
+                    block_width,
+                    block_height,
+                    allow_four_colors,
+                )
+            } else if mode.has_explicit_alpha()
                 && count == 16
                 && rgb[1..].iter().any(|&color| color != rgb[0])
             {
@@ -192,6 +228,48 @@ fn append_image(
             dds.extend_from_slice(&color);
         }
     }
+}
+
+fn encode_punch_through(
+    rgb: &[Color],
+    alpha: &[f32],
+    width: usize,
+    height: usize,
+    allow_four_colors: &mut bool,
+) -> [u8; 8] {
+    let mut visible = [[0.0; 3]; 16];
+    let mut count = 0;
+    let mut transparent = 0;
+    for (index, (&color, &opacity)) in rgb.iter().zip(alpha).enumerate() {
+        // EA treats the exact halfway value as transparent, including filtered mips.
+        if opacity > 0.5 {
+            visible[count] = color;
+            count += 1;
+        } else {
+            transparent |= 1 << index;
+        }
+    }
+    // EA clears four-color eligibility when it encounters a transparent texel.
+    *allow_four_colors &= transparent == 0;
+    let mut candidate = if count == 0 {
+        Candidate::new([[0; 3]; 2], 3)
+    } else {
+        let mode = if *allow_four_colors {
+            Mode::Dxt1
+        } else {
+            Mode::Dxt1Alpha
+        };
+        encode(&visible[..count], mode)
+    };
+    let visible_selectors = candidate.selectors;
+    let mut next = 0;
+    for (index, selector) in candidate.selectors[..rgb.len()].iter_mut().enumerate() {
+        if transparent & (1 << index) == 0 {
+            *selector = visible_selectors[next];
+            next += 1;
+        }
+    }
+    candidate.pack_with_mask(width, height, Some(transparent))
 }
 
 fn expand(code: u16, channel: usize) -> u16 {
@@ -278,13 +356,19 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
             encoded
         }
     };
-    if mode == Mode::Dxt1ThreeColor {
+    if matches!(mode, Mode::Dxt1ThreeColor | Mode::Dxt1Alpha) {
         let mut best = slow(3);
         let quick = fast(rgb, 3, RangeProjection::Texture);
-        if color_error(quick, points, frequency) < color_error(best, points, frequency) {
+        let limit = mode == Mode::Dxt1Alpha;
+        let error = |candidate: Candidate| {
+            let palette = candidate.palette(false);
+            let entries = if limit { candidate.colors } else { 4 };
+            score_palette(&palette[..entries], points, frequency)
+        };
+        if error(quick) < error(best) {
             best = quick;
         }
-        if best.colors == 3 {
+        if mode == Mode::Dxt1ThreeColor && best.colors == 3 {
             // The three-color DXT1 path can select the transparent black entry.
             let palette = best.palette(false);
             for (selector, &item) in best.selectors.iter_mut().zip(&members[..rgb.len()]) {
@@ -315,11 +399,14 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
 }
 
 fn color_error(candidate: Candidate, points: &[Color], frequency: &[f64]) -> f64 {
-    let palette = candidate.palette(false);
+    score_palette(&candidate.palette(false), points, frequency)
+}
+
+fn score_palette(palette: &[Color], points: &[Color], frequency: &[f64]) -> f64 {
     points
         .iter()
         .zip(frequency)
-        .map(|(&p, &f)| nearest(p, &palette).1 * f)
+        .map(|(&p, &f)| nearest(p, palette).1 * f)
         .sum()
 }
 

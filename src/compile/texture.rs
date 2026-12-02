@@ -348,7 +348,7 @@ fn compile_tga(
         "A8R8G8B8" => Some(resize::UncompressedFormat::Argb),
         "X8R8G8B8" => Some(resize::UncompressedFormat::Xrgb),
         "R5G6B5" => Some(resize::UncompressedFormat::Rgb565),
-        "DXT1" | "DXT3" | "DXT5" => None,
+        "DXT1" | "DXT1A" | "DXT3" | "DXT5" => None,
         _ => return Err("unsupported TGA OutputFormat"),
     };
     // These EA conversion paths round up to powers of two even when resize is disabled.
@@ -364,6 +364,7 @@ fn compile_tga(
     let (header, pixels) = decoded.split_at_mut(128);
     let pixels = pixels.as_chunks::<4>().0;
     let mode = match format {
+        "DXT1A" => bc1::Mode::Dxt1Alpha,
         "DXT3" => bc1::Mode::Dxt3,
         "DXT5" => bc1::Mode::Dxt5,
         _ => select_dxt_mode(pixels, dxt1_three_color),
@@ -718,6 +719,33 @@ mod tests {
         validate_dds(&rgba).unwrap();
         assert_eq!(rgba.len(), 128 + 16 * 4);
         assert_eq!(&rgba[128..132], &[0, 0, 255, 127]);
+    }
+
+    #[test]
+    fn tga_dxt1a_matches_ea_punch_through_and_mips() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        tga.extend([40, 90, 120, 0, 40, 90, 120, 255].repeat(8));
+
+        let dds = compile_tga(&tga, true, "DXT1A", false).unwrap();
+        validate_dds(&dds).unwrap();
+        assert_eq!(&dds[84..88], b"DXT1");
+        assert_eq!(
+            dds[128..].as_chunks::<8>().0,
+            [
+                [0xe3, 0x71, 0xc7, 0x7b, 0xbb, 0xbb, 0xbb, 0xbb],
+                [0xe3, 0x71, 0xc7, 0x7b, 0xab, 0xab, 0xaf, 0xaf],
+                [0, 0, 1, 0, 0xff, 0xff, 0xff, 0xff],
+            ]
+        );
+
+        tga[18..].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 255].repeat(8));
+        let black = compile_tga(&tga, false, "DXT1A", false).unwrap();
+        assert_eq!(&black[128..], &[0, 0, 1, 0, 0x33, 0x33, 0x33, 0x33]);
     }
 
     #[test]
