@@ -280,8 +280,10 @@ fn encode_terrain_bc3(
         } else {
             bc3_fit::write_two_color_rgb(colors, [colors[0], second], &mut block);
         }
-    } else if colors[0].iter().all(|value| value.fract() == 0.0) {
-        fit_solid_rgb(pixels, &mut block);
+    } else if colors[0] != [0.0; 3] {
+        block[8..].copy_from_slice(&crate::compile::texture::bc1::fit_solid_terrain_rgb(
+            normalized[0],
+        ));
     }
     block
 }
@@ -520,68 +522,6 @@ pub(super) fn encode_bc3(pixels: &[Pixel; 16]) -> [u8; 16] {
     block
 }
 
-// Prefer exact interpolants with the closest endpoint codes. Where the ramp
-// skips a byte, use a neighboring flat endpoint if it is equally close or closer.
-const fn solid_rgb_pairs(bits: u16) -> [(u16, u16); 256] {
-    let mut pairs = [(u16::MAX, 0); 256];
-    let mut a = 0u16;
-    while a < 1 << bits {
-        let first = (a << (8 - bits)) | (a >> (2 * bits - 8));
-        let mut b = 0;
-        while b < 1 << bits {
-            let second = (b << (8 - bits)) | (b >> (2 * bits - 8));
-            let value = ((2 * first + second + 1) / 3) as usize;
-            let (old_a, old_b) = pairs[value];
-            if old_a == u16::MAX || a.abs_diff(b) < old_a.abs_diff(old_b) {
-                pairs[value] = (a, b);
-            }
-            b += 1;
-        }
-        a += 1;
-    }
-    let exact = pairs;
-    let mut value = 1;
-    while value < 255 {
-        if exact[value].0 == u16::MAX {
-            let (lower_a, lower_b) = exact[value - 1];
-            let (upper_a, upper_b) = exact[value + 1];
-            if lower_a == lower_b {
-                pairs[value] = (lower_a, lower_b);
-            } else if upper_a == upper_b {
-                pairs[value] = (upper_a, upper_b);
-            }
-        }
-        value += 1;
-    }
-    pairs
-}
-
-fn fit_solid_rgb(pixels: &[Pixel; 16], block: &mut [u8; 16]) {
-    const FIVE_BIT: [(u16, u16); 256] = solid_rgb_pairs(5);
-    const SIX_BIT: [(u16, u16); 256] = solid_rgb_pairs(6);
-
-    let [b, g, r, _] = pixels[0];
-    if (b == g && g == r) || !pixels[1..].iter().all(|pixel| pixel[..3] == [b, g, r]) {
-        return;
-    }
-    let channels = [
-        FIVE_BIT[usize::from(b)],
-        SIX_BIT[usize::from(g)],
-        FIVE_BIT[usize::from(r)],
-    ];
-    // Individual channels may use the same code at both endpoints. A block
-    // with only one packed endpoint has separate tie behavior.
-    if channels.iter().any(|&(a, _)| a == u16::MAX) || channels.iter().all(|&(a, b)| a == b) {
-        return;
-    }
-    let [(b0, b1), (g0, g1), (r0, r1)] = channels;
-    let (a, b) = (r0 << 11 | g0 << 5 | b0, r1 << 11 | g1 << 5 | b1);
-    let (high, low, indices) = if a > b { (a, b, 0xaa) } else { (b, a, 0xff) };
-    block[8..10].copy_from_slice(&high.to_le_bytes());
-    block[10..12].copy_from_slice(&low.to_le_bytes());
-    block[12..].fill(indices);
-}
-
 // EA stores black as endpoint 1 with every texel selecting that endpoint.
 const BLACK_BC3_COLOR: [u8; 8] = [1, 0, 0, 0, 0x55, 0x55, 0x55, 0x55];
 
@@ -783,12 +723,24 @@ mod tests {
                 [89, 138, 80],
                 [0x4b, 0x6c, 0x4b, 0x44, 0xff, 0xff, 0xff, 0xff],
             ),
+            (
+                [78, 33, 39],
+                [0x0a, 0x29, 0x29, 0x21, 0xaa, 0xaa, 0xaa, 0xaa],
+            ),
+            (
+                [100, 120, 165],
+                [0xcd, 0xa3, 0xcc, 0xa3, 0x55, 0x55, 0x55, 0x55],
+            ),
+            (
+                [128, 128, 128],
+                [0xf7, 0xbd, 0x21, 0x08, 0xaa, 0xaa, 0xaa, 0xaa],
+            ),
         ] {
             let pixels = std::array::from_fn(|i| [blue, green, red, i as u8]);
-            let mut block = encode_bc3(&pixels);
-            let alpha = block[..8].to_vec();
-            fit_solid_rgb(&pixels, &mut block);
-            assert_eq!(block[..8], alpha);
+            let colors = [[blue, green, red].map(f64::from); 16];
+            let rgb = colors.map(|sample| sample.map(|value| f64::from(value as f32 / 255.0)));
+            let block = encode_terrain_bc3(&pixels, &colors, &rgb);
+            assert_eq!(block[..8], encode_bc3(&pixels)[..8]);
             assert_eq!(&block[8..], &expected);
         }
     }

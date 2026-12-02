@@ -228,7 +228,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
             if bytes[0] == bytes[1] && bytes[1] == bytes[2] {
                 gray_candidates(explicit_alpha)[usize::from(bytes[0])]
             } else {
-                solid(rgb[0], colors, explicit_alpha && colors == 4)
+                solid(rgb[0], colors, explicit_alpha && colors == 4, solid_grid())
             }
         } else {
             let fit = fit_colors(points, frequency, colors);
@@ -590,32 +590,57 @@ pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
     let range = fast(&rgb, 4, 9);
     let fit = fit_colors(points, counts, 4);
     let (mut search, _) = quantize(fit.endpoints, points, counts, 4);
-    let score = |candidate: Candidate| {
-        let palette = candidate.packed_palette(false);
-        let mut selectors = [0; 16];
-        let mut error = 0.0;
-        for (i, (&point, &count)) in samples.iter().zip(counts).enumerate() {
-            let mut distance = f64::INFINITY;
-            for (j, entry) in palette.iter().enumerate() {
-                let delta = std::array::from_fn(|k| (point[k] - f64::from(entry[k])) * WEIGHTS[k]);
-                let candidate_error = dot(delta, delta);
-                if candidate_error < distance {
-                    distance = candidate_error;
-                    selectors[i] = j as u8;
-                }
-            }
-            error += distance * count;
-        }
-        (error, selectors)
-    };
-    let (search_error, selectors) = score(search);
-    if search_error <= score(range).0 + 1e-8 {
+    let (search_error, selectors) = packed_terrain_score(search, &samples, counts);
+    if search_error <= packed_terrain_score(range, &samples, counts).0 + 1e-8 {
         search.selectors = members.map(|member| selectors[member]);
         search.pack(4, 4)
     } else {
         // The range fit keeps its projected selectors after the packed-palette comparison.
         range.pack(4, 4)
     }
+}
+
+pub(in crate::compile) fn fit_solid_terrain_rgb([b, g, r]: Color) -> [u8; 8] {
+    static GRID: OnceLock<SolidGrid> = OnceLock::new();
+    let rgb = [r, g, b];
+    let range = fast(&[rgb], 4, 9);
+    let sample = [rgb.map(|value| value * 255.0)];
+    let [red, green, blue] = sample[0].map(|value| value.round() as u8);
+    let mut search = if red == green && green == blue {
+        gray_candidates(true)[usize::from(red)]
+    } else {
+        solid(rgb, 4, true, GRID.get_or_init(|| build_solid_grid(true)))
+    };
+    let (search_error, selectors) = packed_terrain_score(search, &sample, &[1.0]);
+    if search_error <= packed_terrain_score(range, &sample, &[1.0]).0 + 1e-8 {
+        search.selectors.fill(selectors[0]);
+        search.pack(4, 4)
+    } else {
+        range.pack(4, 4)
+    }
+}
+
+fn packed_terrain_score(
+    candidate: Candidate,
+    samples: &[Color],
+    counts: &[f64],
+) -> (f64, [u8; 16]) {
+    let palette = candidate.packed_palette(false);
+    let mut selectors = [0; 16];
+    let mut error = 0.0;
+    for (i, (&point, &count)) in samples.iter().zip(counts).enumerate() {
+        let mut distance = f64::INFINITY;
+        for (j, entry) in palette.iter().enumerate() {
+            let delta = std::array::from_fn(|k| (point[k] - f64::from(entry[k])) * WEIGHTS[k]);
+            let candidate_error = dot(delta, delta);
+            if candidate_error < distance {
+                distance = candidate_error;
+                selectors[i] = j as u8;
+            }
+        }
+        error += distance * count;
+    }
+    (error, selectors)
 }
 
 fn quantize(
@@ -721,28 +746,32 @@ fn gray_candidates(explicit_alpha: bool) -> &'static [Candidate; 256] {
     })
 }
 
-fn solid(rgb: Color, requested: usize, explicit_alpha: bool) -> Candidate {
+fn solid(rgb: Color, requested: usize, explicit_alpha: bool, grid: &SolidGrid) -> Candidate {
     let mut best = (Candidate::new([[0; 3]; 2], requested), f64::INFINITY);
     let target = rgb.map(|value| value * 255.0);
-    for (mode, grid) in solid_grid().iter().enumerate().take(requested - 1) {
+    for (mode, grid) in grid.iter().enumerate().take(requested - 1) {
         if explicit_alpha && mode == 1 {
             continue;
         }
         let mut endpoints = [[0; 3]; 2];
         let mut distance = 0.0;
         for i in 0..3 {
-            let mut best_channel = f64::INFINITY;
-            for (decoded, pair) in grid[i].iter().enumerate() {
-                if let Some([a, b]) = *pair {
-                    let delta = (decoded as f64 - target[i]).abs();
-                    if delta < best_channel {
-                        best_channel = delta;
-                        endpoints[0][i] = a;
-                        endpoints[1][i] = b;
-                    }
-                }
-            }
-            distance += (best_channel * WEIGHTS[i]).powi(2);
+            let byte = target[i].clamp(0.0, 255.0);
+            let below = grid[i][..=byte.floor() as usize]
+                .iter()
+                .rposition(Option::is_some)
+                .unwrap();
+            let ceiling = byte.ceil() as usize;
+            let above = ceiling + grid[i][ceiling..].iter().position(Option::is_some).unwrap();
+            let lower = (below as f64 - target[i]).abs();
+            let upper = (above as f64 - target[i]).abs();
+            let (index, delta) = if upper < lower {
+                (above, upper)
+            } else {
+                (below, lower)
+            };
+            [endpoints[0][i], endpoints[1][i]] = grid[i][index].unwrap();
+            distance += (delta * WEIGHTS[i]).powi(2);
         }
         if distance < best.1 {
             let colors = [requested, 3, 4][mode];
@@ -758,28 +787,36 @@ type SolidGrid = [[[Option<[u16; 2]>; 256]; 3]; 3];
 
 fn solid_grid() -> &'static SolidGrid {
     static GRID: OnceLock<SolidGrid> = OnceLock::new();
-    GRID.get_or_init(|| {
-        let mut grid: SolidGrid = [[[None; 256]; 3]; 3];
-        for (mode, [a_weight, b_weight]) in [[1, 0], [1, 1], [1, 2]].into_iter().enumerate() {
-            for i in 0..3 {
-                for a in (0..=MAX_CODE[i]).rev() {
-                    for b in (0..=MAX_CODE[i]).rev() {
-                        let aa = expand(a, i);
-                        let bb = expand(b, i);
-                        let value = (a_weight * aa + b_weight * bb + u16::from(mode == 2))
-                            / (a_weight + b_weight);
-                        let pair = &mut grid[mode][i][usize::from(value)];
-                        if pair.is_none_or(|[x, y]| {
-                            aa.abs_diff(bb) < expand(x, i).abs_diff(expand(y, i))
-                        }) {
-                            *pair = Some([a, b]);
-                        }
+    GRID.get_or_init(|| build_solid_grid(false))
+}
+
+fn build_solid_grid(terrain: bool) -> SolidGrid {
+    let mut grid: SolidGrid = [[[None; 256]; 3]; 3];
+    for (mode, [a_weight, b_weight]) in [[1, 0], [1, 1], [1, 2]].into_iter().enumerate() {
+        for i in 0..3 {
+            for a in (0..=MAX_CODE[i]).rev() {
+                for b in (0..=MAX_CODE[i]).rev() {
+                    let aa = expand(a, i);
+                    let bb = expand(b, i);
+                    let value = (a_weight * aa + b_weight * bb + u16::from(mode == 2))
+                        / (a_weight + b_weight);
+                    let pair = &mut grid[mode][i][usize::from(value)];
+                    if pair.is_none_or(|[x, y]| {
+                        // Terrain compares the stored codes before replicating their high bits.
+                        let previous = if terrain {
+                            x.abs_diff(y) << if i == 1 { 2 } else { 3 }
+                        } else {
+                            expand(x, i).abs_diff(expand(y, i))
+                        };
+                        aa.abs_diff(bb) < previous
+                    }) {
+                        *pair = Some([a, b]);
                     }
                 }
             }
         }
-        grid
-    })
+    }
+    grid
 }
 
 fn fast(rgb: &[Color], colors: usize, iterations: usize) -> Candidate {
