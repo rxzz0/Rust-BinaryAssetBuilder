@@ -511,20 +511,20 @@ mod tests {
         assert_eq!(&single[128..], &tga[18..]);
     }
 
-    fn gradient_tga() -> Vec<u8> {
+    fn gradient_tga(origin_x: u16, origin_y: u16) -> Vec<u8> {
         let mut tga = vec![0; 18];
         tga[2] = 2;
         tga[12] = 4;
         tga[14] = 4;
         tga[16] = 32;
         tga[17] = 0x28;
-        for y in 0..4 {
-            for x in 0..4 {
+        for y in origin_y..origin_y + 4 {
+            for x in origin_x..origin_x + 4 {
                 tga.extend([
-                    17 * x + 37 * y,
-                    31 * x + 7 * y + 5,
-                    11 * x + 29 * y + 2,
-                    19 * x + 13 * y + 17,
+                    (17 * x + 37 * y) as u8,
+                    (31 * x + 7 * y + 5) as u8,
+                    (11 * x + 29 * y + 2) as u8,
+                    (19 * x + 13 * y + 17) as u8,
                 ]);
             }
         }
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn tga_uncompressed_rgb_formats_match_ea_mips() {
-        let tga = gradient_tga();
+        let tga = gradient_tga(0, 0);
         let rgb565 = compile_tga(&tga, true, "R5G6B5", false).unwrap();
         validate_dds(&rgb565).unwrap();
         let words = rgb565.as_chunks::<4>().0;
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn tga_fractional_alpha_selects_dxt5_and_matches_ea_mips() {
-        let mut tga = gradient_tga();
+        let mut tga = gradient_tga(0, 0);
         let auto = compile_tga(&tga, true, "DXT1", false).unwrap();
         let explicit = compile_tga(&tga, true, "DXT5", false).unwrap();
         validate_dds(&auto).unwrap();
@@ -595,6 +595,18 @@ mod tests {
         }
         let clear = compile_tga(&tga, false, "DXT5", false).unwrap();
         assert_eq!(&clear[128..136], &[255, 255, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn tga_dxt3_and_dxt5_choose_ea_selectors_for_full_color_blocks() {
+        let tga = gradient_tga(60, 36);
+        for format in ["DXT3", "DXT5"] {
+            let dds = compile_tga(&tga, false, format, false).unwrap();
+            assert_eq!(
+                &dds[136..],
+                &[0xad, 0xd3, 0x96, 0x14, 0x00, 0x00, 0x40, 0x55]
+            );
+        }
     }
 
     #[test]

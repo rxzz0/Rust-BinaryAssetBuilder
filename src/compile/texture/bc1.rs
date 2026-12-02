@@ -179,8 +179,16 @@ fn append_image(
                 );
                 dds.extend_from_slice(&block[..8]);
             }
-            let encoded = encode(&rgb[..block_width * block_height], mode);
-            dds.extend_from_slice(&encoded.pack(block_width, block_height));
+            let count = block_width * block_height;
+            let color = if mode.has_explicit_alpha()
+                && count == 16
+                && rgb[1..].iter().any(|&color| color != rgb[0])
+            {
+                fit_four_color_block(&rgb)
+            } else {
+                encode(&rgb[..count], mode).pack(block_width, block_height)
+            };
+            dds.extend_from_slice(&color);
         }
     }
 }
@@ -624,13 +632,16 @@ pub(in crate::compile) fn quantize_terrain_pair(
 }
 
 pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
-    let rgb = bgr.map(|[b, g, r]| [r, g, b]);
+    fit_four_color_block(&bgr.map(|[b, g, r]| [r, g, b]))
+}
+
+fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
     let mut points = [[0.0; 3]; 16];
     let mut samples = [[0.0; 3]; 16];
     let mut counts = [0.0; 16];
     let mut members = [0; 16];
     let mut len = 0;
-    for (member, rgb) in members.iter_mut().zip(rgb) {
+    for (member, &rgb) in members.iter_mut().zip(rgb) {
         let color = weighted(rgb);
         let index = points[..len].iter().position(|&point| point == color);
         *member = index.unwrap_or(len);
@@ -643,7 +654,7 @@ pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
     }
     let points = &points[..len];
     let counts = &counts[..len];
-    let range = fast(&rgb, 4, RangeProjection::Terrain);
+    let range = fast(rgb, 4, RangeProjection::Terrain);
     let fit = fit_colors(points, counts, 4);
     let (mut search, _) = quantize(fit.endpoints, points, counts, 4);
     let (search_error, selectors) = packed_terrain_score(search, &samples, counts);
