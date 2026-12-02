@@ -4,13 +4,7 @@ const FRAME_SAMPLES: usize = 128;
 const CHANNEL_FRAME_BYTES: usize = 76;
 
 pub(super) fn encode(wave: &Wave<'_>, streamed: bool, header: &[u8]) -> Vec<u8> {
-    let channel_order: &[usize] = match wave.channels {
-        1 => &[0],
-        2 => &[0, 1],
-        4 => &[0, 1, 3, 2],
-        6 => &[0, 2, 1, 4, 5, 3],
-        _ => unreachable!("WAV channel count was validated"),
-    };
+    let channel_order = wave.channel_order();
     let channels = channel_order.len();
     let frames = wave.frames() as usize;
     let packet_bytes = channels * CHANNEL_FRAME_BYTES;
@@ -34,14 +28,7 @@ pub(super) fn encode(wave: &Wave<'_>, streamed: bool, header: &[u8]) -> Vec<u8> 
         };
         let packets = end_packet - start;
         let count = (frames - start * FRAME_SAMPLES).min(packets * FRAME_SAMPLES);
-        // The final stream block has room for the terminator before alignment.
-        let payload = packets * packet_bytes;
-        let padding = if streamed && last && (out.len() + 8 + payload).is_multiple_of(64) {
-            64
-        } else {
-            0
-        };
-        let end = block_header(&mut out, payload + padding, count, streamed && last);
+        let end = block_header(&mut out, packets * packet_bytes, count, streamed && last);
         for packet in start..end_packet {
             for &channel in channel_order {
                 let samples = std::array::from_fn(|i| {

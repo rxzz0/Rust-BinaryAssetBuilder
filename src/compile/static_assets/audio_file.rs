@@ -130,7 +130,8 @@ impl Compiler<'_> {
             node.attribute("PCCompression")
                 .unwrap_or(if is_sound { "XAS" } else { "NONE" });
         let codec = match compression {
-            "NONE" => 2,
+            // The RA3 SDK's WAV compiler falls back to PCM for EALAYER3.
+            "NONE" | "EALAYER3" => 2,
             "XAS" => 4,
             _ => {
                 return Err(invalid(
@@ -331,6 +332,16 @@ impl<'a> Wave<'a> {
         (self.samples.len() / (self.sample_bytes * usize::from(self.channels))) as u32
     }
 
+    fn channel_order(&self) -> &'static [usize] {
+        match self.channels {
+            1 => &[0],
+            2 => &[0, 1],
+            4 => &[0, 1, 3, 2],
+            6 => &[0, 2, 1, 4, 5, 3],
+            _ => unreachable!("WAV channel count was validated"),
+        }
+    }
+
     fn sample(&self, index: usize) -> i16 {
         let start = index * self.sample_bytes;
         let Some(bytes) = self.samples.get(start..start + self.sample_bytes) else {
@@ -350,24 +361,31 @@ fn pcm_data(wave: &Wave<'_>, streamed: bool, header: &[u8]) -> Vec<u8> {
     if !streamed {
         output.extend_from_slice(header);
     }
-    let frame_bytes = 2 * usize::from(wave.channels);
-    let block_bytes = if streamed {
-        ((2044 - 8) / frame_bytes) * frame_bytes
-    } else {
-        (wave.frames() as usize * frame_bytes).max(frame_bytes)
-    };
+    let order = wave.channel_order();
+    let channels = order.len();
     let frames = wave.frames() as usize;
-    let block_frames = block_bytes / frame_bytes;
+    let block_frames = if streamed {
+        // Frame capacities of the SDK's interleaved PCM writer.
+        match wave.channels {
+            1 => 1019,
+            2 => 509,
+            4 => 254,
+            6 => 170,
+            _ => unreachable!("WAV channel count was validated"),
+        }
+    } else {
+        frames.max(1)
+    };
     for start in (0..frames).step_by(block_frames) {
         let count = (frames - start).min(block_frames);
         let last = streamed && start + count == frames;
-        let end = block_header(&mut output, count * frame_bytes, count, last);
-        for index in
-            start * usize::from(wave.channels)..(start + count) * usize::from(wave.channels)
-        {
-            let sample = wave.sample(index);
-            // The SDK's PCM encoder scales signed 16-bit samples toward zero.
-            output.extend((sample - sample.signum()).to_be_bytes());
+        let end = block_header(&mut output, count * 2 * channels, count, last);
+        for frame in start..start + count {
+            for &channel in order {
+                let sample = wave.sample(frame * channels + channel);
+                // The SDK's PCM encoder scales signed 16-bit samples toward zero.
+                output.extend((sample - sample.signum()).to_be_bytes());
+            }
         }
         output.resize(end, 0);
     }
@@ -376,10 +394,55 @@ fn pcm_data(wave: &Wave<'_>, streamed: bool, header: &[u8]) -> Vec<u8> {
 
 fn block_header(out: &mut Vec<u8>, payload: usize, frames: usize, last: bool) -> usize {
     let end = out.len() + 8 + payload;
-    let end = if last { end.next_multiple_of(64) } else { end };
+    // The final streamed block always leaves space for a terminator.
+    let end = if last {
+        (end + 1).next_multiple_of(64)
+    } else {
+        end
+    };
     let size = (end - out.len()) as u32;
     let tag = if last { 0x8000_0000 } else { 0 };
     out.extend((size | tag).to_be_bytes());
     out.extend((frames as u32).to_be_bytes());
     end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Wave, pcm_data};
+
+    #[test]
+    fn streamed_pcm_matches_ea_block_boundaries_and_channel_order() {
+        for (channels, bytes, frames, encoded_channels) in [
+            (1, 2046, 1019, &[99][..]),
+            (2, 2044, 509, &[99, 199]),
+            (4, 2040, 254, &[99, 199, 399, 299]),
+            (6, 2048, 170, &[99, 299, 199, 499, 599, 399]),
+        ] {
+            let samples: Vec<_> = (1..=channels)
+                .flat_map(|channel| (100 * i16::from(channel)).to_le_bytes())
+                .collect();
+            let samples = samples.repeat(2 * frames);
+            let wave = Wave {
+                rate: 22050,
+                channels,
+                sample_bytes: 2,
+                samples: &samples,
+            };
+            let output = pcm_data(&wave, true, &[]);
+            let word = |offset| u32::from_be_bytes(output[offset..offset + 4].try_into().unwrap());
+            assert_eq!(word(0) as usize, bytes);
+            assert_eq!(word(4) as usize, frames);
+            assert_eq!(word(bytes + 4) as usize, frames);
+            assert_eq!(output.len(), (2 * bytes + 1).next_multiple_of(64));
+            let frame: Vec<_> = output[8..8 + usize::from(channels) * 2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(i16::from_be_bytes)
+                .collect();
+            assert_eq!(frame, encoded_channels);
+        }
+    }
 }
