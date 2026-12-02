@@ -8,6 +8,7 @@ use roxmltree::Node;
 use std::{io, path::Path};
 
 pub(super) mod bc1;
+pub(super) mod bc3_alpha;
 mod resize;
 
 pub(super) const TEXTURE_COMPILER_VERSION: u32 = 0x106a;
@@ -336,16 +337,18 @@ fn compile_tga(
     if width > 16384 || height > 16384 {
         return Err("invalid TGA dimensions");
     }
-    let format = if format == "DXT1" && has_binary_transparency(&decoded[128..]) {
-        "DXT3"
-    } else {
-        format
-    };
+    // EA treats a TGA with an entirely zero alpha channel as opaque.
+    let pixels = decoded[128..].as_chunks_mut::<4>().0;
+    if pixels.iter().all(|pixel| pixel[3] == 0) {
+        for pixel in pixels {
+            pixel[3] = 255;
+        }
+    }
     let uncompressed = match format {
         "A8R8G8B8" => Some(resize::UncompressedFormat::Argb),
         "X8R8G8B8" => Some(resize::UncompressedFormat::Xrgb),
         "R5G6B5" => Some(resize::UncompressedFormat::Rgb565),
-        "DXT1" | "DXT3" => None,
+        "DXT1" | "DXT3" | "DXT5" => None,
         _ => return Err("unsupported TGA OutputFormat"),
     };
     // These EA conversion paths round up to powers of two even when resize is disabled.
@@ -359,6 +362,17 @@ fn compile_tga(
     }
 
     let (header, pixels) = decoded.split_at_mut(128);
+    let pixels = pixels.as_chunks::<4>().0;
+    let mode = match format {
+        "DXT3" => bc1::Mode::Dxt3,
+        "DXT5" => bc1::Mode::Dxt5,
+        _ => select_dxt_mode(pixels, dxt1_three_color),
+    };
+    let fourcc = match mode {
+        bc1::Mode::Dxt3 => *b"DXT3",
+        bc1::Mode::Dxt5 => *b"DXT5",
+        _ => *b"DXT1",
+    };
     let levels = if mipmaps {
         usize::BITS - width.max(height).leading_zeros()
     } else {
@@ -371,48 +385,38 @@ fn compile_tga(
     word(2, 0x81007 | if mipmaps { 0x2_0000 } else { 0 });
     word(7, if mipmaps { levels } else { 0 });
     word(27, if mipmaps { 0x401008 } else { 0x1000 });
-    let explicit_alpha = format == "DXT3";
-    let block_size = if explicit_alpha { 16 } else { 8 };
     word(
         5,
-        (width.div_ceil(4) * height.div_ceil(4) * block_size) as u32,
+        (width.div_ceil(4) * height.div_ceil(4) * mode.block_size()) as u32,
     );
     word(20, 4);
-    word(
-        21,
-        u32::from_le_bytes(if explicit_alpha { *b"DXT3" } else { *b"DXT1" }),
-    );
+    word(21, u32::from_le_bytes(fourcc));
     for index in 22..27 {
         word(index, 0);
     }
 
-    let mode = match (explicit_alpha, dxt1_three_color) {
-        (true, _) => bc1::Mode::Dxt3,
-        (false, true) => bc1::Mode::Dxt1ThreeColor,
-        (false, false) => bc1::Mode::Dxt1,
-    };
-    bc1::append_levels(
-        &mut dds,
-        pixels.as_chunks::<4>().0,
-        width,
-        height,
-        levels,
-        mode,
-    )?;
+    bc1::append_levels(&mut dds, pixels, width, height, levels, mode)?;
     Ok(dds)
 }
 
-fn has_binary_transparency(pixels: &[u8]) -> bool {
-    let mut transparent = false;
-    let mut opaque = false;
-    for &pixel in pixels.as_chunks::<4>().0 {
-        match pixel[3] {
-            0 => transparent = true,
-            255 => opaque = true,
-            _ => return false,
+fn select_dxt_mode(pixels: &[[u8; 4]], dxt1_three_color: bool) -> bc1::Mode {
+    let first = pixels[0][3];
+    let mut uniform = true;
+    let mut fractional = false;
+    for &[_, _, _, opacity] in pixels {
+        uniform &= opacity == first;
+        fractional |= !matches!(opacity, 0 | 255);
+        if !uniform && fractional {
+            return bc1::Mode::Dxt5;
         }
     }
-    transparent && opaque
+    if !uniform || !matches!(first, 0 | 255) {
+        bc1::Mode::Dxt3
+    } else if dxt1_three_color {
+        bc1::Mode::Dxt1ThreeColor
+    } else {
+        bc1::Mode::Dxt1
+    }
 }
 
 #[cfg(test)]
@@ -507,8 +511,7 @@ mod tests {
         assert_eq!(&single[128..], &tga[18..]);
     }
 
-    #[test]
-    fn tga_uncompressed_rgb_formats_match_ea_mips() {
+    fn gradient_tga() -> Vec<u8> {
         let mut tga = vec![0; 18];
         tga[2] = 2;
         tga[12] = 4;
@@ -525,7 +528,12 @@ mod tests {
                 ]);
             }
         }
+        tga
+    }
 
+    #[test]
+    fn tga_uncompressed_rgb_formats_match_ea_mips() {
+        let tga = gradient_tga();
         let rgb565 = compile_tga(&tga, true, "R5G6B5", false).unwrap();
         validate_dds(&rgb565).unwrap();
         let words = rgb565.as_chunks::<4>().0;
@@ -562,6 +570,31 @@ mod tests {
             pixel[3] = 0;
         }
         assert_eq!(xrgb, expected);
+    }
+
+    #[test]
+    fn tga_fractional_alpha_selects_dxt5_and_matches_ea_mips() {
+        let mut tga = gradient_tga();
+        let auto = compile_tga(&tga, true, "DXT1", false).unwrap();
+        let explicit = compile_tga(&tga, true, "DXT5", false).unwrap();
+        validate_dds(&auto).unwrap();
+        assert_eq!(auto, explicit);
+        assert_eq!(&auto[84..88], b"DXT5");
+        assert_eq!(
+            &auto[128..],
+            &[
+                0x6f, 0x13, 0x79, 0x79, 0x73, 0xee, 0x54, 0x0a, 0x4e, 0x53, 0x45, 0x20, 0x2d, 0x2d,
+                0x2d, 0x0b, 0x28, 0x5a, 0x20, 0xb0, 0x00, 0x00, 0x00, 0x00, 0xed, 0x52, 0xe6, 0x28,
+                0xa9, 0x03, 0x0f, 0x0f, 0x41, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xea, 0x41,
+                0x0a, 0x3a, 0xaa, 0xab, 0xab, 0xab,
+            ]
+        );
+
+        for alpha in tga[21..].iter_mut().step_by(4) {
+            *alpha = 0;
+        }
+        let clear = compile_tga(&tga, false, "DXT5", false).unwrap();
+        assert_eq!(&clear[128..136], &[255, 255, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

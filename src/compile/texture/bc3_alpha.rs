@@ -1,6 +1,6 @@
 const EIGHT_INDICES: [usize; 8] = [1, 0, 7, 6, 5, 4, 3, 2];
 
-pub(super) fn encode(samples: &[f64; 16], block: &mut [u8; 16]) {
+pub(in crate::compile) fn encode(samples: &[f64], width: usize, block: &mut [u8; 16]) {
     if samples[1..].iter().all(|&sample| sample == samples[0]) {
         write_solid((samples[0] * 255.0).round() as u8, block);
         return;
@@ -65,7 +65,8 @@ pub(super) fn encode(samples: &[f64; 16], block: &mut [u8; 16]) {
                     index
                 }
             };
-            indices |= (index as u64) << (3 * i);
+            let texel = i / width * 4 + i % width;
+            indices |= (index as u64) << (3 * texel);
         }
         if error < best_error {
             best_error = error;

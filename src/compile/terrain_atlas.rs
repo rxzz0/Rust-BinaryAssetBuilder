@@ -1,5 +1,5 @@
 use super::static_assets::{declaration_id, significant_children, validate_attributes};
-use super::texture::tga_to_dds_with_alpha;
+use super::texture::{bc3_alpha, tga_to_dds_with_alpha};
 use super::{
     CompiledAsset, Compiler, SAGE_NS, hash_source_file, hash_xml, invalid, memory_stream_hash,
     required,
@@ -7,7 +7,6 @@ use super::{
 use roxmltree::Node;
 use std::{io, path::Path};
 
-mod bc3_alpha;
 mod bc3_fit;
 
 const TYPE_HASH: u32 = 0x18e9_13ea;
@@ -235,8 +234,9 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                             [b, g, r].map(f64::from)
                         });
                         let mut block = encode_terrain_bc3(&rounded, &colors, &normalized);
-                        let alpha = std::array::from_fn(|i| f64::from(filtered[index(i)][3]));
-                        bc3_alpha::encode(&alpha, &mut block);
+                        let alpha: [f64; 16] =
+                            std::array::from_fn(|i| f64::from(filtered[index(i)][3]));
+                        bc3_alpha::encode(&alpha, 4, &mut block);
                         block
                     } else {
                         let pixels = std::array::from_fn(|i| pixels[index(i)]);
@@ -244,7 +244,7 @@ fn write_dds(out: &mut Vec<u8>, pixels: Vec<Pixel>, width: usize, height: usize,
                         let normalized = colors.map(|p| p.map(|x| f64::from(x as f32 / 255.0)));
                         let mut block = encode_terrain_bc3(&pixels, &colors, &normalized);
                         let alpha = pixels.map(|pixel| normalize_alpha(pixel[3]));
-                        bc3_alpha::encode(&alpha, &mut block);
+                        bc3_alpha::encode(&alpha, 4, &mut block);
                         block
                     };
                     out.extend(block);
@@ -645,7 +645,7 @@ mod tests {
             19, 14, 17, 15, 17, 18, 11, 17, 12, 15, 12, 13, 13, 19, 13, 19,
         ];
         let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-        bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
+        bc3_alpha::encode(&alpha.map(normalize_alpha), 4, &mut block);
         assert_eq!(&block[..8], &[19, 11, 232, 56, 101, 231, 109, 24]);
     }
 
@@ -655,7 +655,7 @@ mod tests {
             15, 24, 18, 17, 23, 17, 16, 15, 16, 26, 26, 23, 14, 21, 21, 22,
         ];
         let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-        bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
+        bc3_alpha::encode(&alpha.map(normalize_alpha), 4, &mut block);
         assert_eq!(&block[..8], &[26, 14, 87, 61, 255, 7, 22, 114]);
     }
 
@@ -677,7 +677,7 @@ mod tests {
         ];
         for (samples, expected) in cases {
             let mut block = [0; 16];
-            bc3_alpha::encode(&samples.map(normalize_alpha), &mut block);
+            bc3_alpha::encode(&samples.map(normalize_alpha), 4, &mut block);
             assert_eq!(block[..8], expected);
         }
     }
@@ -703,7 +703,7 @@ mod tests {
         ];
         for (samples, expected) in cases {
             let mut block = encode_bc3(&samples.map(|alpha: f64| [0, 0, 0, alpha.round() as u8]));
-            bc3_alpha::encode(&samples.map(|sample| sample / 255.0), &mut block);
+            bc3_alpha::encode(&samples.map(|sample| sample / 255.0), 4, &mut block);
             assert_eq!(&block[..8], &expected);
         }
     }
@@ -783,7 +783,7 @@ mod tests {
             253, 254, 255, 0, 253, 254, 255, 0, 254, 255, 0, 1, 254, 255, 0, 1,
         ];
         let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-        bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
+        bc3_alpha::encode(&alpha.map(normalize_alpha), 4, &mut block);
         assert_eq!(&block[..8], &[1, 254, 0xc9, 0x9d, 0xdc, 0xb9, 0x91, 0x1b]);
     }
 
@@ -798,7 +798,7 @@ mod tests {
         ] {
             let alpha: [u8; 16] = std::array::from_fn(|i| alpha[i % 4]);
             let mut block = encode_bc3(&alpha.map(|a| [0, 0, 0, a]));
-            bc3_alpha::encode(&alpha.map(normalize_alpha), &mut block);
+            bc3_alpha::encode(&alpha.map(normalize_alpha), 4, &mut block);
             assert_eq!(&block[..8], &expected);
         }
     }

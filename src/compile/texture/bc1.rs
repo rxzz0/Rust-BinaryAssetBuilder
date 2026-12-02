@@ -1,4 +1,4 @@
-use super::resize;
+use super::{bc3_alpha, resize};
 use std::sync::OnceLock;
 
 type Color = [f64; 3];
@@ -12,6 +12,17 @@ pub(super) enum Mode {
     Dxt1,
     Dxt1ThreeColor,
     Dxt3,
+    Dxt5,
+}
+
+impl Mode {
+    fn has_explicit_alpha(self) -> bool {
+        matches!(self, Self::Dxt3 | Self::Dxt5)
+    }
+
+    pub(super) fn block_size(self) -> usize {
+        if self.has_explicit_alpha() { 16 } else { 8 }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -97,10 +108,11 @@ pub(super) fn append_levels(
     levels: u32,
     mode: Mode,
 ) -> Result<(), &'static str> {
-    let block_size = if mode == Mode::Dxt3 { 16 } else { 8 };
     let size: usize = (0..levels)
         .map(|level| {
-            (width >> level).max(1).div_ceil(4) * (height >> level).max(1).div_ceil(4) * block_size
+            (width >> level).max(1).div_ceil(4)
+                * (height >> level).max(1).div_ceil(4)
+                * mode.block_size()
         })
         .sum();
     dds.try_reserve_exact(size)
@@ -136,13 +148,13 @@ fn append_image(
             let block_width = (width - x).min(4);
             let block_height = (height - y).min(4);
             let mut rgb = [[0.0; 3]; 16];
-            let mut alpha = [0; 16];
+            let mut alpha = [0.0; 16];
             for row in 0..block_height {
                 for column in 0..block_width {
                     let [blue, green, red, opacity] = pixel((y + row) * width + x + column);
                     let index = row * block_width + column;
                     rgb[index] = [red, green, blue].map(f64::from);
-                    alpha[index] = (opacity * 15.0).round() as u8;
+                    alpha[index] = opacity;
                 }
             }
             if mode == Mode::Dxt3 {
@@ -151,10 +163,21 @@ fn append_image(
                 for row in 0..block_height {
                     for column in 0..block_width {
                         let index = row * block_width + column;
-                        nibbles |= u64::from(alpha[index]) << (4 * (row * 4 + column));
+                        let opacity = (alpha[index] * 15.0).round() as u8;
+                        nibbles |= u64::from(opacity) << (4 * (row * 4 + column));
                     }
                 }
                 dds.extend_from_slice(&nibbles.to_le_bytes());
+            }
+            if mode == Mode::Dxt5 {
+                let samples = alpha.map(f64::from);
+                let mut block = [0; 16];
+                bc3_alpha::encode(
+                    &samples[..block_width * block_height],
+                    block_width,
+                    &mut block,
+                );
+                dds.extend_from_slice(&block[..8]);
             }
             let encoded = encode(&rgb[..block_width * block_height], mode);
             dds.extend_from_slice(&encoded.pack(block_width, block_height));
@@ -202,7 +225,7 @@ fn nearest(color: Color, palette: &[Color]) -> (usize, f64) {
 }
 
 fn encode(rgb: &[Color], mode: Mode) -> Candidate {
-    let explicit_alpha = mode == Mode::Dxt3;
+    let explicit_alpha = mode.has_explicit_alpha();
     let mut point = [[0.0; 3]; 16];
     let mut frequency = [0.0; 16];
     let mut members = [0; 16];
