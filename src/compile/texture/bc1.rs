@@ -248,7 +248,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     };
     if mode == Mode::Dxt1ThreeColor {
         let mut best = slow(3);
-        let quick = fast(rgb, 3, 2);
+        let quick = fast(rgb, 3, RangeProjection::Texture);
         if color_error(quick, points, frequency) < color_error(best, points, frequency) {
             best = quick;
         }
@@ -265,7 +265,11 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     }
     let mut best = slow(4);
     let mut error = color_error(best, points, frequency);
-    for candidate in [slow(3), fast(rgb, 3, 2), fast(rgb, 4, 2)] {
+    for candidate in [
+        slow(3),
+        fast(rgb, 3, RangeProjection::Texture),
+        fast(rgb, 4, RangeProjection::Texture),
+    ] {
         if explicit_alpha && candidate.colors == 3 {
             continue;
         }
@@ -362,8 +366,7 @@ fn fit_colors(points: &[Color], frequency: &[f64], colors: usize) -> Fit {
 fn principal_axis(mut matrix: [Color; 3], iterations: usize, single_precision: bool) -> Color {
     let round = |x| if single_precision { x as f32 as f64 } else { x };
     for _ in 0..iterations {
-        let square: [Color; 3] =
-            std::array::from_fn(|i| std::array::from_fn(|j| round(dot(matrix[i], matrix[j]))));
+        let square = square_covariance(matrix, round);
         let norm = square.iter().map(|&row| dot(row, row)).sum::<f64>().sqrt();
         if norm == 0.0 {
             break;
@@ -383,6 +386,36 @@ fn principal_axis(mut matrix: [Color; 3], iterations: usize, single_precision: b
     } else {
         axis.map(|value| round(value / norm))
     }
+}
+
+fn square_covariance(matrix: [Color; 3], round: impl Fn(f64) -> f64) -> [Color; 3] {
+    std::array::from_fn(|i| std::array::from_fn(|j| round(dot(matrix[i], matrix[j]))))
+}
+
+fn terrain_range_axis(mut matrix: [Color; 3]) -> Color {
+    let round = |value: f64| f64::from(value as f32);
+    for _ in 0..9 {
+        let square = square_covariance(square_covariance(matrix, round), round);
+        let trace = round(square[0][0] + square[1][1] + square[2][2]);
+        if trace == 0.0 {
+            return [0.0; 3];
+        }
+        let inverse_root = round(1.0 / round(trace.sqrt()));
+        let scale = round(3.0 * inverse_root * inverse_root);
+        matrix = square.map(|row| row.map(|value| round(value * scale)));
+    }
+    let mut largest = 0;
+    for i in 1..3 {
+        if matrix[i][i] > matrix[largest][largest] {
+            largest = i;
+        }
+    }
+    let diagonal = matrix[largest][largest];
+    if diagonal < f64::from(f32::EPSILON) {
+        return [0.0; 3];
+    }
+    let inverse_root = round(1.0 / round(diagonal.sqrt()));
+    matrix[largest].map(|value| round(value * inverse_root))
 }
 
 fn refine(points: &[Color], weights: &[f64], colors: usize, mut axis: Color, clipped: bool) -> Fit {
@@ -587,7 +620,7 @@ pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
     }
     let points = &points[..len];
     let counts = &counts[..len];
-    let range = fast(&rgb, 4, 9);
+    let range = fast(&rgb, 4, RangeProjection::Terrain);
     let fit = fit_colors(points, counts, 4);
     let (mut search, _) = quantize(fit.endpoints, points, counts, 4);
     let (search_error, selectors) = packed_terrain_score(search, &samples, counts);
@@ -603,7 +636,7 @@ pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
 pub(in crate::compile) fn fit_solid_terrain_rgb([b, g, r]: Color) -> [u8; 8] {
     static GRID: OnceLock<SolidGrid> = OnceLock::new();
     let rgb = [r, g, b];
-    let range = fast(&[rgb], 4, 9);
+    let range = fast(&[rgb], 4, RangeProjection::Terrain);
     let sample = [rgb.map(|value| value * 255.0)];
     let [red, green, blue] = sample[0].map(|value| value.round() as u8);
     let mut search = if red == green && green == blue {
@@ -819,7 +852,13 @@ fn build_solid_grid(terrain: bool) -> SolidGrid {
     grid
 }
 
-fn fast(rgb: &[Color], colors: usize, iterations: usize) -> Candidate {
+#[derive(Clone, Copy)]
+enum RangeProjection {
+    Texture,
+    Terrain,
+}
+
+fn fast(rgb: &[Color], colors: usize, projection: RangeProjection) -> Candidate {
     let round = |x: f64| x as f32 as f64;
     let dot_single =
         |a: Color, b: Color| round(round(round(a[0] * b[0]) + a[1] * b[1]) + a[2] * b[2]);
@@ -858,13 +897,22 @@ fn fast(rgb: &[Color], colors: usize, iterations: usize) -> Candidate {
             }
         }
     }
-    let axis = principal_axis(matrix, iterations, true);
+    let axis = match projection {
+        RangeProjection::Texture => principal_axis(matrix, 2, true),
+        RangeProjection::Terrain => terrain_range_axis(matrix),
+    };
     if axis == [0.0; 3] {
         return solid();
     }
+    let inverse_length = round(1.0 / round(dot(axis, axis)));
     let mut extent = [f64::NEG_INFINITY, f64::INFINITY];
     for &point in points {
         let pos = dot_single(subtract(point, mean).map(round), axis);
+        let pos = match projection {
+            RangeProjection::Texture => pos,
+            // EA rounds the projection after adding a bias for its signed bit comparison.
+            RangeProjection::Terrain => round(pos * inverse_length + 128.0) - 128.0,
+        };
         extent[0] = extent[0].max(pos);
         extent[1] = extent[1].min(pos);
     }
