@@ -6,7 +6,9 @@ use binary_asset_builder::compile::{
     compile_sdk_global, compile_sdk_map_overrides, compile_sdk_static_with_options, compile_static,
     merge_assets, sdk_coverage, verify_ea_batch, write_compiled_stream,
 };
-use binary_asset_builder::fix_assets::{fix_assets, fix_assets_allow_missing, fix_assets_sdk};
+use binary_asset_builder::fix_assets::{
+    StreamFinalization, finalize_stream, fix_assets, fix_assets_allow_missing, fix_assets_sdk,
+};
 use binary_asset_builder::linked_stream::{
     check_linked_files, compare_linked_streams, link_assets,
 };
@@ -29,6 +31,7 @@ Usage
   binary-asset-builder compile-static-sdk <file.xml> --sdk-root <directory> --output <builtmods-directory> [--game-data <directory>] [--string-hashes] [--dxt1-three-color]
   binary-asset-builder compile-global-sdk <additionalmaps-directory> --sdk-root <directory> --output <builtmods-directory> [--game-data <directory>]
   binary-asset-builder merge-assets <file.manifest> --assets <directory>
+  binary-asset-builder finalize-stream <file.manifest> [--sort|--sort-only]
   binary-asset-builder fix-assets <mod.manifest> --references <builtmods-directory> [--game-data <directory>] [--allow-missing-references]
   binary-asset-builder pack-big <directory> --output <file.big> [--reuse <previous.big>]
   binary-asset-builder pack-misc-big <mod-directory> --output <file.big> [--reuse <previous.big>]
@@ -62,7 +65,11 @@ fn main() -> ExitCode {
             command.starts_with("compile-")
                 || matches!(
                     command.as_ref(),
-                    "merge-assets" | "fix-assets" | "pack-big" | "pack-misc-big"
+                    "merge-assets"
+                        | "finalize-stream"
+                        | "fix-assets"
+                        | "pack-big"
+                        | "pack-misc-big"
                 )
         })
     {
@@ -89,6 +96,18 @@ fn main() -> ExitCode {
             diagnostic(merge_assets(input, Path::new(assets)).map(|count| {
                 println!("Merged {count} precompiled assets into {}", input.display());
             }))
+        }
+        [command, input, options @ ..] if command == "finalize-stream" => {
+            let mode = match options {
+                [] => StreamFinalization::Lod,
+                [flag] if flag == "--sort" => StreamFinalization::SortAndLod,
+                [flag] if flag == "--sort-only" => StreamFinalization::Sort,
+                _ => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            diagnostic(finalize_stream(Path::new(input), mode))
         }
         [command, input, flag, references, options @ ..]
             if command == "fix-assets" && flag == "--references" =>

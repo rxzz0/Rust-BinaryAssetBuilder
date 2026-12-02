@@ -180,7 +180,7 @@ pub(super) fn resolve(
     Ok((base, outputs))
 }
 
-fn postorder<'a>(
+pub(super) fn postorder<'a>(
     assets: &[impl Borrow<AssetEntry<'a>>],
     positions: &HashMap<AssetId, usize>,
     roots: impl IntoIterator<Item = usize>,

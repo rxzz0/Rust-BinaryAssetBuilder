@@ -42,6 +42,81 @@ pub fn fix_assets_sdk(
     fix_assets_impl(input, references, allow_missing, Some(game_data))
 }
 
+#[derive(Clone, Copy)]
+pub enum StreamFinalization {
+    Lod,
+    SortAndLod,
+    Sort,
+}
+
+/// Runs the SDK's stream sorter and/or forced LoD generation on a linked stream.
+pub fn finalize_stream(input: &Path, mode: StreamFinalization) -> io::Result<()> {
+    let name = input
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| name.is_ascii())
+        .ok_or_else(|| invalid("expected an ASCII manifest file name"))?;
+    let stem = input
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| invalid("expected a stream name"))?;
+    if !input
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("manifest"))
+    {
+        return Err(invalid("expected a .manifest file"));
+    }
+    let directory = input
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    publish_prepared(
+        directory,
+        || {
+            let bytes = fs::read(input)?;
+            let manifest = Manifest::parse(&bytes).map_err(invalid)?;
+            if manifest.version != 6 || manifest.byte_order != ByteOrder::Little {
+                return Err(invalid("expected a linked RA3 PC stream"));
+            }
+            check_linked_files(input, &manifest)?;
+            let mut outputs = Vec::new();
+            let changed = if matches!(mode, StreamFinalization::Lod) {
+                None
+            } else {
+                let assets: Vec<_> = manifest.assets.iter().collect();
+                let mut positions = HashMap::with_capacity(assets.len());
+                for (index, asset) in assets.iter().enumerate() {
+                    positions.entry(asset.id).or_insert(index);
+                }
+                worldbuilder::postorder(&assets, &positions, 0..assets.len(), &HashSet::new())?;
+                let order = stream_order::order(&assets, &positions);
+                if order.iter().copied().eq(0..order.len()) {
+                    None
+                } else {
+                    reorder_chunks(input, stem, &manifest, &order, &mut outputs)?;
+                    Some(Manifest::reorder_pc_entries(&bytes, &order))
+                }
+            };
+            if !matches!(mode, StreamFinalization::Sort) {
+                outputs.extend(lod_outputs(
+                    changed.as_deref().unwrap_or(&bytes),
+                    name,
+                    stem,
+                    manifest.stream_checksum,
+                )?);
+            }
+            if let Some(base) = changed {
+                outputs.push((name.into(), base));
+            }
+            Ok(outputs
+                .into_iter()
+                .map(|(name, bytes)| (name, Contents::Bytes(bytes)))
+                .collect())
+        },
+        |_| false,
+    )
+}
+
 fn fix_assets_impl(
     input: &Path,
     references: &Path,

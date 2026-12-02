@@ -1030,7 +1030,7 @@ try {
 			    argsRustStatic.Arguments += SaveStep6ManifestCommand("Rust");
 				    if (!(bool)currentGUIData["step7"] && !(bool)currentGUIData["step8"])
 				    {
-				        argsRustStatic.Arguments += String.Format(" && (\"{0}\" fix-assets \"{1}\" --references \"{2}\" --allow-missing-references 2>&1)", rustStatic, Path.Combine(BuiltModDataPath, "mod.manifest"), BuiltModsPath);
+				        argsRustStatic.Arguments += String.Format(" && (\"{0}\" finalize-stream \"{1}\" 2>&1)", rustStatic, Path.Combine(BuiltModDataPath, "mod.manifest"));
 				    }
 				    argsRustStatic.Arguments += " || (echo Critical: Build Static Data failed. & exit /b 1)";
 				    RunRustBuildStep(argsRustStatic);
@@ -1052,15 +1052,15 @@ try {
 				        string pattern = group == "additionalmaps" ? "mapmetadata_*.manifest" : "*.manifest";
 				        string assets = Path.Combine(Path.Combine(ModAssetsPath, group), "%~nI");
 				        argsRustMerge.Arguments += String.Format(
-				            " & (for %I in (\"{0}\") do (if exist \"%~fI\" if exist \"{1}\" {2}))",
+				            " & (for %I in (\"{0}\") do (if exist \"%~fI\" if exist \"{1}\" ({2} && (\"{3}\" finalize-stream \"%~fI\" --sort-only 2>&1 || exit /b 1))))",
 				            Path.Combine(Path.Combine(BuiltModDataPath, group), pattern), assets,
-				            String.Format(mergeFormat, rustMerge, "%~fI", assets));
+				            String.Format(mergeFormat, rustMerge, "%~fI", assets), rustMerge);
 				    }
 				    if (!(bool)currentGUIData["step8"])
 				    {
 				        argsRustMerge.Arguments += String.Format(
-				            " & (if exist \"{1}\" (\"{0}\" fix-assets \"{1}\" --references \"{2}\" --allow-missing-references 2>&1 || (echo Critical: Fix Assets failed. & exit /b 1)))",
-				            rustMerge, modManifest, BuiltModsPath);
+				            " & (if exist \"{1}\" (\"{0}\" finalize-stream \"{1}\" --sort 2>&1 || (echo Critical: Stream finalization failed. & exit /b 1)))",
+				            rustMerge, modManifest);
 				    }
 				    RunRustBuildStep(argsRustMerge);
 				    break;
