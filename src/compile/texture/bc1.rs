@@ -928,8 +928,18 @@ fn fast(rgb: &[Color], colors: usize, projection: RangeProjection) -> Candidate 
             });
             if outside[0] != outside[1] {
                 let index = usize::from(outside[1]);
-                let delta = subtract(ends[1 - index], ends[index]);
-                let t = (edge - ends[index][i]) / delta[i];
+                let (delta, t) = match projection {
+                    RangeProjection::Texture => {
+                        let delta = subtract(ends[1 - index], ends[index]);
+                        (delta, (edge - ends[index][i]) / delta[i])
+                    }
+                    RangeProjection::Terrain => {
+                        let delta = subtract(ends[0], ends[1]);
+                        let t = round((edge - ends[1][i]) / delta[i]);
+                        // EA clips from the lower projection and rounds before shifting the upper end.
+                        (delta, if index == 0 { round(t - 1.0) } else { t })
+                    }
+                };
                 for (value, component) in ends[index].iter_mut().zip(delta) {
                     *value = round(*value + t * component);
                 }
