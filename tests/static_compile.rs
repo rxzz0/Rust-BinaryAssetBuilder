@@ -664,6 +664,34 @@ fn game_object_minimal_matches_ea_oracle() {
 }
 
 #[test]
+fn game_object_rejects_case_insensitive_duplicate_inherited_module_ids() {
+    let root = scratch_root();
+    copy_bundled_sdk_schema(Path::new(env!("CARGO_MANIFEST_DIR")), &root);
+    let input = root.join("modules.xml");
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <GameObject id="Parent">
+                <Behaviors><ClearanceTestingSlowDeathBehavior id="First"/></Behaviors>
+                <Body><ImmortalBody id="Body" MaxHealth="1"/></Body>
+            </GameObject>
+            <GameObject id="Child" inheritFrom="Parent">
+                <Behaviors><HelicopterSlowDeath id="first"/></Behaviors>
+            </GameObject>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let error = compile_static(&input, &root, &root).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("GameObject Child has 2 modules with the name"),
+        "{error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn game_object_rejects_nonfinite_health() {
     let root = scratch_root();
     let input = root.join("bad-health.xml");

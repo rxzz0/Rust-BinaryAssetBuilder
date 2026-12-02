@@ -12,6 +12,7 @@ use super::{
 };
 use crate::compile::{SAGE_NS, has_content, invalid};
 use roxmltree::Node;
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
@@ -117,6 +118,38 @@ pub(in crate::compile::static_assets) fn compile(
         }
     }
     let body = body.ok_or_else(|| invalid(path, "GameObject requires Body"))?;
+    let object_id = node.attribute("id").unwrap_or_default();
+    let mut module_ids = HashSet::new();
+    let modules = node
+        .children()
+        .filter(|child| {
+            child.tag_name().namespace() == Some(SAGE_NS)
+                && matches!(
+                    child.tag_name().name(),
+                    "Behaviors" | "Draws" | "AI" | "Body"
+                )
+        })
+        .flat_map(|group| group.children().filter(Node::is_element));
+    for module in modules {
+        let id = module
+            .attribute("id")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                invalid(
+                    path,
+                    format!(
+                        "GameObject {object_id} has an unnamed module {}",
+                        module.tag_name().name()
+                    ),
+                )
+            })?;
+        if !module_ids.insert(id.to_ascii_lowercase()) {
+            return Err(invalid(
+                path,
+                format!("GameObject {object_id} has 2 modules with the name {id}"),
+            ));
+        }
+    }
     let mut modules = significant_children(body);
     let module = modules
         .next()
