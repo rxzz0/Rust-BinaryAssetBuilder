@@ -7,7 +7,7 @@ use crate::hash::fast_hash_with_signed_tail;
 use roxmltree::Node;
 use std::{io, path::Path};
 
-mod bc1;
+pub(super) mod bc1;
 mod resize;
 
 pub(super) const TEXTURE_COMPILER_VERSION: u32 = 0x106a;

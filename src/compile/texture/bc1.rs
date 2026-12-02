@@ -552,6 +552,16 @@ fn quantize_fit(
     best.0
 }
 
+pub(in crate::compile) fn quantize_terrain_pair(
+    colors: [[f64; 3]; 2],
+    counts: [f64; 2],
+) -> [u16; 2] {
+    let points = colors.map(weighted);
+    // The terrain search enumerates the second endpoint's code first.
+    let (candidate, _) = quantize([points[1], points[0]], &points, &counts, 4);
+    [candidate.endpoints[1], candidate.endpoints[0]].map(pack_endpoint)
+}
+
 fn quantize(
     endpoints: [Color; 2],
     points: &[Color],
