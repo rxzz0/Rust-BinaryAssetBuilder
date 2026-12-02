@@ -5,9 +5,12 @@ use super::super::{
     significant_children, validate_attributes,
 };
 use super::dynamics;
+use crate::compile::xinclude::{has_included_script_marker, script_text};
 use crate::compile::{SAGE_NS, has_content, invalid, required};
 use roxmltree::Node;
+use std::collections::HashMap;
 use std::io;
+use std::path::Path;
 use std::sync::OnceLock;
 
 const SCRIPTED_MODEL_DRAW: u32 = 0x4ecf_2a4b;
@@ -96,6 +99,104 @@ impl DrawRelocations {
             None
         }
     }
+}
+
+pub(super) fn verify_animation_states(
+    group: Node<'_, '_>,
+    object_id: &str,
+    path: &Path,
+) -> io::Result<()> {
+    for draw in significant_children(group) {
+        let states = || {
+            draw.children()
+                .filter(|node| node.has_tag_name((SAGE_NS, "AnimationState")))
+        };
+        let draw_error = |message: &str| {
+            invalid(
+                path,
+                format!(
+                    "GameObject {object_id} {message} in {}",
+                    draw.tag_name().name()
+                ),
+            )
+        };
+        let defaults = states()
+            .filter(|state| state.attribute("ParseCondStateType") == Some("PARSE_DEFAULT"))
+            .count();
+        if defaults > 1 {
+            return Err(draw_error(&format!(
+                "has {defaults} default animation states"
+            )));
+        }
+
+        let mut conditions: Vec<Vec<&str>> = Vec::new();
+        let mut names = HashMap::new();
+        for state in states() {
+            if let Some(value) = state.attribute("ConditionsYes") {
+                if value == "NONE" {
+                    return Err(draw_error("has invalid ConditionsYes \"NONE\""));
+                }
+                let flags: Vec<_> = value.split(' ').collect();
+                if conditions.iter().any(|previous| {
+                    flags.len() == previous.len()
+                        && flags.iter().all(|flag| previous.contains(flag))
+                }) {
+                    return Err(draw_error(&format!(
+                        "has duplicate ConditionsYes {value:?}"
+                    )));
+                }
+                conditions.push(flags);
+            }
+            if let Some(name) = state.attribute("StateName") {
+                *names.entry(name).or_insert(0) += 1;
+            }
+        }
+
+        for script in states().flat_map(|state| {
+            state
+                .children()
+                .filter(|node| node.has_tag_name((SAGE_NS, "Script")))
+        }) {
+            let first_child = if has_included_script_marker(script) {
+                script
+                    .first_child()
+                    .and_then(|marker| marker.next_sibling())
+            } else {
+                script.first_child()
+            };
+            let Some(text) = first_child.and_then(|child| {
+                if child.is_text() {
+                    script_text(script).next()
+                } else {
+                    child
+                        .text()
+                        .or_else(|| child.pi().and_then(|pi| pi.value))
+                        .map(std::borrow::Cow::Borrowed)
+                }
+            }) else {
+                continue;
+            };
+            const TRANSITION: &str = "CurDrawableSetTransitionAnimState";
+            // The RA3 verifier checks only the last transition call in each Script.
+            let Some((_, tail)) = text.rsplit_once(TRANSITION) else {
+                continue;
+            };
+            let name = tail
+                .split_once("(\"")
+                .and_then(|(_, argument)| argument.split_once("\")"))
+                .map(|(name, _)| name)
+                .ok_or_else(|| draw_error(&format!("has a malformed {TRANSITION} call")))?;
+            let error = match names.get(name) {
+                Some(1) => continue,
+                Some(_) => "an ambiguous",
+                None => "an invalid",
+            };
+            return Err(draw_error(&format!(
+                "has {error} scripted StateName reference to {name}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn encode(

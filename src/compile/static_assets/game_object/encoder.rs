@@ -222,6 +222,7 @@ pub(in crate::compile::static_assets) fn compile(
         &mut reference_types,
     )?);
     if let Some(group) = draws {
+        draws::verify_animation_states(group, object_id, path)?;
         let target = draws::encode(
             group,
             &mut data,

@@ -692,6 +692,54 @@ fn game_object_rejects_case_insensitive_duplicate_inherited_module_ids() {
 }
 
 #[test]
+fn game_object_verifies_animation_states_per_draw() {
+    let root = scratch_root();
+    let input = root.join("draw.xml");
+    let default = r#"<AnimationState ParseCondStateType="PARSE_DEFAULT"/>"#;
+    let script = r#"<AnimationState ParseCondStateType="PARSE_DEFAULT"><Script>CurDrawableSetTransitionAnimState ("Ready")</Script></AnimationState>"#;
+    let moving = r#"<AnimationState ParseCondStateType="PARSE_NORMAL" ConditionsYes="MOVING" StateName="Ready"/>"#;
+    let attacking = r#"<AnimationState ParseCondStateType="PARSE_NORMAL" ConditionsYes="ATTACKING" StateName="Ready"/>"#;
+    let last_call = script.replace(
+        "<Script>",
+        "<Script>CurDrawableSetTransitionAnimState(\"Invalid\")\n",
+    );
+    for (states, expected) in [
+        (format!("{default}{default}"), Some("2 default animation states")),
+        (
+            r#"<AnimationState ParseCondStateType="PARSE_NORMAL" ConditionsYes="MOVING ATTACKING"/><AnimationState ParseCondStateType="PARSE_NORMAL" ConditionsYes="ATTACKING MOVING"/>"#.to_owned(),
+            Some("duplicate ConditionsYes"),
+        ),
+        (script.to_owned(), Some("an invalid scripted StateName")),
+        (format!("{script}{moving}{attacking}"), Some("an ambiguous scripted StateName")),
+        (format!("{script}{moving}"), None),
+        (format!("{last_call}{moving}"), None),
+        (format!("{moving}{attacking}"), None),
+    ] {
+        fs::write(
+            &input,
+            format!(r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+                <GameObject id="DrawObject">
+                    <Draws>
+                        <ScriptedModelDraw id="Draw">{states}</ScriptedModelDraw>
+                        <ScriptedModelDraw id="OtherDraw">{default}{moving}</ScriptedModelDraw>
+                    </Draws>
+                    <Body><ImmortalBody id="Body" MaxHealth="1"/></Body>
+                </GameObject>
+            </AssetDeclaration>"#),
+        )
+        .unwrap();
+        let result = compile_static(&input, &root, &root);
+        if let Some(expected) = expected {
+            let error = result.err().expect("invalid animation state accepted");
+            assert!(error.to_string().contains(expected), "{error}");
+        } else {
+            assert!(result.is_ok(), "{:?}", result.err());
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn game_object_rejects_nonfinite_health() {
     let root = scratch_root();
     let input = root.join("bad-health.xml");
