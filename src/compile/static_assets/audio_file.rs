@@ -8,6 +8,7 @@ use roxmltree::Node;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+mod resample;
 mod xas;
 
 pub(in crate::compile) struct AudioFileInput {
@@ -173,18 +174,37 @@ impl AudioFileInput {
         } = self;
         let mut bytes = Vec::new();
         let file_hash = hash_source_file(&file, &mut bytes)?;
-        let wave = Wave::parse(&bytes, &file)?;
-        if let Some(rate) = sample_rate
-            && rate.trim().parse::<u16>().ok() != Some(wave.rate)
-        {
-            return Err(invalid(path, "AudioFile resampling is unsupported"));
+        let mut wave = Wave::parse(&bytes, &file)?;
+        let resampled;
+        if let Some(rate) = sample_rate {
+            let rate = rate
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|rate| (400..=96000).contains(rate))
+                .ok_or_else(|| {
+                    invalid(path, "AudioFile sample rate must be between 400 and 96000")
+                })?;
+            if rate != wave.rate {
+                let ratio = rate as f32 / wave.rate as f32;
+                let frames = wave.frames() as f32 * ratio;
+                if frames > 1.0 {
+                    if frames as u32 > 0x1fff_ffff {
+                        return Err(invalid(&file, "AudioFile is too long"));
+                    }
+                    resampled = resample::samples(&wave, ratio, frames as usize)?;
+                    wave.samples = &resampled;
+                    wave.sample_bytes = 2;
+                }
+                wave.rate = rate;
+            }
         }
         let frames = wave.frames();
         if frames == 0 || frames > 0x1fff_ffff {
             return Err(invalid(&file, "AudioFile is too long"));
         }
-        let mut header = vec![codec, (wave.channels - 1) << 2];
-        header.extend(wave.rate.to_be_bytes());
+        let mut header = vec![codec, ((wave.channels - 1) << 2) | (wave.rate >> 16) as u8];
+        header.extend((wave.rate as u16).to_be_bytes());
         header.extend((frames | if streamed { 0x4000_0000 } else { 0 }).to_be_bytes());
         let cdata = if codec == 4 {
             xas::encode(&wave, streamed, &header)
@@ -203,7 +223,7 @@ impl AudioFileInput {
         let default_subtitle = format!("DIALOGEVENT:{}SubTitle", file_stem.to_ascii_lowercase());
         data.string(4, subtitle.as_deref().unwrap_or(&default_subtitle))?;
         data.word(0xc, frames);
-        data.word(0x10, u32::from(wave.rate));
+        data.word(0x10, wave.rate);
         data.payload[0x1c] = wave.channels;
         if streamed {
             let offset = data.allocate(0x14, header.len())?;
@@ -267,7 +287,7 @@ fn validate_mp3(path: &Path) -> io::Result<()> {
 }
 
 struct Wave<'a> {
-    rate: u16,
+    rate: u32,
     channels: u8,
     sample_bytes: usize,
     samples: &'a [u8],
@@ -310,7 +330,7 @@ impl<'a> Wave<'a> {
             || !matches!(bits, 8 | 16 | 24)
             || usize::from(word(12)) != usize::from(channels) * sample_bytes
             || rate == 0
-            || rate > u16::MAX as u32
+            || rate > 0x3_ffff
             || !samples
                 .len()
                 .is_multiple_of(usize::from(channels) * sample_bytes)
@@ -321,7 +341,7 @@ impl<'a> Wave<'a> {
             ));
         }
         Ok(Self {
-            rate: rate as u16,
+            rate,
             channels: channels as u8,
             sample_bytes,
             samples,
@@ -365,14 +385,11 @@ fn pcm_data(wave: &Wave<'_>, streamed: bool, header: &[u8]) -> Vec<u8> {
     let channels = order.len();
     let frames = wave.frames() as usize;
     let block_frames = if streamed {
-        // Frame capacities of the SDK's interleaved PCM writer.
-        match wave.channels {
-            1 => 1019,
-            2 => 509,
-            4 => 254,
-            6 => 170,
-            _ => unreachable!("WAV channel count was validated"),
-        }
+        // The SDK converts the block's byte budget to a duration, then back to
+        // frames. The double-precision rounding can trim the last frame.
+        let rate = f64::from(wave.rate);
+        let bytes_per_second = rate * (2 * channels) as f64;
+        (2040.0 / bytes_per_second * rate) as usize
     } else {
         frames.max(1)
     };
@@ -413,18 +430,21 @@ mod tests {
 
     #[test]
     fn streamed_pcm_matches_ea_block_boundaries_and_channel_order() {
-        for (channels, bytes, frames, encoded_channels) in [
-            (1, 2046, 1019, &[99][..]),
-            (2, 2044, 509, &[99, 199]),
-            (4, 2040, 254, &[99, 199, 399, 299]),
-            (6, 2048, 170, &[99, 299, 199, 499, 599, 399]),
+        for (rate, channels, bytes, frames, encoded_channels) in [
+            (22050, 1, 2046, 1019, &[99][..]),
+            (400, 2, 2044, 509, &[99, 199]),
+            (11024, 4, 2040, 254, &[99, 199, 399, 299]),
+            (22050, 6, 2048, 170, &[99, 299, 199, 499, 599, 399]),
+            (32000, 1, 2048, 1020, &[99][..]),
+            (48000, 2, 2048, 510, &[99, 199]),
+            (96000, 4, 2048, 255, &[99, 199, 399, 299]),
         ] {
             let samples: Vec<_> = (1..=channels)
                 .flat_map(|channel| (100 * i16::from(channel)).to_le_bytes())
                 .collect();
             let samples = samples.repeat(2 * frames);
             let wave = Wave {
-                rate: 22050,
+                rate,
                 channels,
                 sample_bytes: 2,
                 samples: &samples,
