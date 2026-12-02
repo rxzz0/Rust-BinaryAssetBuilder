@@ -751,6 +751,26 @@ mod tests {
     }
 
     #[test]
+    fn tga_dxt3_and_dxt5_choose_ea_endpoints_on_equal_fits() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 2;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        for base in [44, 55, 66, 77, 79, 90, 101, 112] {
+            tga.extend([base, base + 33, base + 66, 128]);
+        }
+        for format in ["DXT3", "DXT5"] {
+            let dds = compile_tga(&tga, false, format, false).unwrap();
+            assert_eq!(
+                &dds[136..144],
+                &[0x4d, 0xac, 0x45, 0x6a, 0xbd, 0x0a, 0x0a, 0x0a]
+            );
+        }
+    }
+
+    #[test]
     fn tga_dxt1a_matches_ea_punch_through_and_mips() {
         let mut tga = vec![0; 18];
         tga[2] = 2;

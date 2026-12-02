@@ -606,17 +606,17 @@ fn fit_order(
         prefix[i + 1] = next;
     }
 
-    // Adjacent cuts may coincide. An empty interior palette slot still changes the fit.
+    // Adjacent cuts may coincide. EA keeps the first partition when the fits tie.
     let mut best = Fit {
         endpoints: [points[0], points[1]],
         colors: 2,
         error: f64::INFINITY,
     };
-    for first in (1..count).rev() {
+    for first in 1..count {
         let second_end = if colors == 4 { count } else { count - 1 };
-        for second in (first..=second_end).rev() {
+        for second in first..=second_end {
             let third_start = if colors == 4 { second } else { count };
-            for third in (third_start..=count).rev() {
+            for third in third_start..=count {
                 let cuts = [0, first, second, third, count];
                 let last = cuts
                     .windows(2)
