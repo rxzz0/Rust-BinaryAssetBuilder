@@ -2248,15 +2248,16 @@ fn hash_xml_with_encoding(
     }
 }
 
+const WINDOWS_1252_EXTENDED: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+
 fn windows_1252(text: &str) -> Option<Cow<'_, [u8]>> {
-    const EXTENDED: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
     if text.is_ascii() {
         return Some(Cow::Borrowed(text.as_bytes()));
     }
     text.chars()
         .map(|character| match character as u32 {
             0..=0x7f | 0xa0..=0xff => Some(character as u8),
-            _ => EXTENDED
+            _ => WINDOWS_1252_EXTENDED
                 .chars()
                 .position(|extended| extended == character)
                 .map(|index| 0x80 + index as u8),

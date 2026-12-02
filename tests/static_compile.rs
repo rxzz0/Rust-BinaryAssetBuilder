@@ -1755,6 +1755,11 @@ fn static_xinclude_expands_only_the_selected_fallback_and_text() {
     )
     .unwrap();
     fs::write(root.join("command.txt"), "Command_Test").unwrap();
+    let command = "Command_Test"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect::<Vec<_>>();
+    fs::write(root.join("be-command.txt"), command).unwrap();
     let compile = |body: &str| {
         fs::write(
             &input,
@@ -1776,11 +1781,17 @@ fn static_xinclude_expands_only_the_selected_fallback_and_text() {
                     </xi:include>
                 </xi:fallback>
             </xi:include>
-            <LogicCommandSet id="Commands"><Cmd><xi:include href="command.txt" parse="text"/></Cmd></LogicCommandSet>"#,
+            <LogicCommandSet id="Commands">
+                <Cmd><xi:include href="command.txt" parse="text"/></Cmd>
+                <Cmd><xi:include href="be-command.txt" parse="text" encoding="UTF-16BE"/></Cmd>
+                <Cmd><xi:include href="command.txt" parse="text" encoding="unsupported"><xi:fallback>Command_Test</xi:fallback></xi:include></Cmd>
+            </LogicCommandSet>"#,
     );
     let literal = compile(
         r#"<Video id="Second" Filename="second.bik" xml:base="videos.xml"/>
-            <LogicCommandSet id="Commands"><Cmd>Command_Test</Cmd></LogicCommandSet>"#,
+            <LogicCommandSet id="Commands">
+                <Cmd>Command_Test</Cmd><Cmd>Command_Test</Cmd><Cmd>Command_Test</Cmd>
+            </LogicCommandSet>"#,
     );
     assert_eq!(expanded.manifest, literal.manifest);
     assert_eq!(expanded.files.bin, literal.files.bin);

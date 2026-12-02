@@ -1,6 +1,6 @@
 use super::{
-    Compiler, SAGE_NS, XML_NS, escape_xml, invalid, opening_tag_end, read_with_context, required,
-    write_namespace_attributes,
+    Compiler, SAGE_NS, WINDOWS_1252_EXTENDED, XML_NS, escape_xml, invalid, opening_tag_end,
+    read_with_context, required, write_namespace_attributes,
 };
 use roxmltree::{Document, Node};
 use std::borrow::Cow;
@@ -12,6 +12,95 @@ use std::rc::Rc;
 const XI_NS: &str = "http://www.w3.org/2001/XInclude";
 // Carry inclusion provenance through reparsing without changing the asset hash.
 const INCLUDED_SCRIPT: &str = "bab-included-script";
+
+#[derive(Clone, Copy)]
+enum TextEncoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    Utf32Le,
+    Utf32Be,
+    Ascii,
+    Latin1,
+    Windows1252,
+}
+
+impl TextEncoding {
+    fn parse(label: &str) -> Option<Self> {
+        match label.to_ascii_lowercase().as_str() {
+            "utf-8" => Some(Self::Utf8),
+            "utf-16" | "utf-16le" | "unicode" => Some(Self::Utf16Le),
+            "utf-16be" | "unicodefffe" => Some(Self::Utf16Be),
+            "utf-32" | "utf-32le" => Some(Self::Utf32Le),
+            "utf-32be" => Some(Self::Utf32Be),
+            "us-ascii" | "ascii" => Some(Self::Ascii),
+            "iso-8859-1" | "latin1" => Some(Self::Latin1),
+            "windows-1252" => Some(Self::Windows1252),
+            _ => None,
+        }
+    }
+
+    fn decode(self, bytes: &[u8]) -> String {
+        const BOM: &[(TextEncoding, &[u8])] = &[
+            (TextEncoding::Utf32Le, b"\xff\xfe\0\0"),
+            (TextEncoding::Utf32Be, b"\0\0\xfe\xff"),
+            (TextEncoding::Utf8, b"\xef\xbb\xbf"),
+            (TextEncoding::Utf16Le, b"\xff\xfe"),
+            (TextEncoding::Utf16Be, b"\xfe\xff"),
+        ];
+        let (encoding, bytes) = BOM
+            .iter()
+            .find_map(|&(encoding, bom)| bytes.strip_prefix(bom).map(|rest| (encoding, rest)))
+            .unwrap_or((self, bytes));
+        match encoding {
+            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+            Self::Utf16Le | Self::Utf16Be => {
+                let (units, remainder) = bytes.as_chunks::<2>();
+                let convert = match encoding {
+                    Self::Utf16Le => u16::from_le_bytes,
+                    _ => u16::from_be_bytes,
+                };
+                char::decode_utf16(units.iter().copied().map(convert))
+                    .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .chain(replacement_for_remainder(remainder))
+                    .collect()
+            }
+            Self::Utf32Le | Self::Utf32Be => {
+                let (units, remainder) = bytes.as_chunks::<4>();
+                let convert = match encoding {
+                    Self::Utf32Le => u32::from_le_bytes,
+                    _ => u32::from_be_bytes,
+                };
+                units
+                    .iter()
+                    .map(|&unit| {
+                        char::from_u32(convert(unit)).unwrap_or(char::REPLACEMENT_CHARACTER)
+                    })
+                    .chain(replacement_for_remainder(remainder))
+                    .collect()
+            }
+            Self::Ascii => bytes
+                .iter()
+                .map(|&byte| char::from(if byte.is_ascii() { byte } else { b'?' }))
+                .collect(),
+            Self::Latin1 => bytes.iter().copied().map(char::from).collect(),
+            Self::Windows1252 => {
+                let extended: Vec<_> = WINDOWS_1252_EXTENDED.chars().collect();
+                bytes
+                    .iter()
+                    .map(|&byte| match byte {
+                        0x80..=0x9f => extended[usize::from(byte - 0x80)],
+                        _ => char::from(byte),
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+fn replacement_for_remainder(remainder: &[u8]) -> Option<char> {
+    (!remainder.is_empty()).then_some(char::REPLACEMENT_CHARACTER)
+}
 
 impl Compiler<'_> {
     pub(super) fn read_static_xml(&mut self, path: &Path) -> io::Result<Rc<str>> {
@@ -52,7 +141,7 @@ impl Compiler<'_> {
             if !include.has_tag_name((XI_NS, "include"))
                 || include.attributes().any(|attr| {
                     attr.namespace().is_some()
-                        || !matches!(attr.name(), "href" | "parse" | "xpointer")
+                        || !matches!(attr.name(), "href" | "parse" | "xpointer" | "encoding")
                 })
                 || !matches!(parse, "xml" | "text")
                 || (parse == "text" && include.attribute("xpointer").is_some())
@@ -72,9 +161,25 @@ impl Compiler<'_> {
             expanded.push_str(&xml[copied..range.start]);
             let fragment = self.resolve(path, href).and_then(|target| {
                 if parse == "text" {
-                    let text = read_with_context(&target, fs::read_to_string)?;
+                    let label = include.attribute("encoding").unwrap_or("utf-8");
+                    let encoding = TextEncoding::parse(label).ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::NotFound,
+                            format!(
+                                "{} (unsupported XInclude encoding {label:?})",
+                                target.display()
+                            ),
+                        )
+                    })?;
+                    let text = encoding.decode(&read_with_context(&target, fs::read)?);
                     let mut fragment = String::new();
-                    escape_xml(text.trim_start_matches('\u{feff}'), false, &mut fragment);
+                    // Parsed text retains literal carriage returns from the included resource.
+                    for (index, line) in text.split('\r').enumerate() {
+                        if index != 0 {
+                            fragment.push_str("&#xD;");
+                        }
+                        escape_xml(line, false, &mut fragment);
+                    }
                     Ok(fragment)
                 } else {
                     self.xml_fragment(path, &target, href, include, chain)
