@@ -41,41 +41,90 @@ pub(super) fn uncompressed_dds(
     Ok(dds)
 }
 
-pub(super) fn append_uncompressed_mips(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UncompressedFormat {
+    Argb,
+    Xrgb,
+    Rgb565,
+}
+
+pub(super) fn uncompressed_levels(
     mut dds: Vec<u8>,
     width: usize,
     height: usize,
+    mipmaps: bool,
+    format: UncompressedFormat,
 ) -> Result<Vec<u8>, &'static str> {
-    let levels = width.max(height).ilog2() + 1;
-    let extra_size: usize = (1..levels)
-        .map(|level| (width >> level).max(1) * (height >> level).max(1) * 4)
-        .sum();
-    dds.try_reserve_exact(extra_size)
-        .map_err(|_| "mipmapped DDS is too large")?;
-    for (offset, value) in [(8, 0xa1007u32), (28, levels), (108, 0x401008)] {
+    let levels = if mipmaps {
+        width.max(height).ilog2() + 1
+    } else {
+        1
+    };
+    let sizes = (1..levels).map(|level| ((width >> level).max(1), (height >> level).max(1)));
+    let extra_pixels: usize = sizes.clone().map(|(width, height)| width * height).sum();
+    let mut write_word = |offset: usize, value: u32| {
         dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    if mipmaps {
+        for (offset, value) in [(8, 0xa1007), (28, levels), (108, 0x401008)] {
+            write_word(offset, value);
+        }
+    }
+    if format != UncompressedFormat::Argb {
+        write_word(80, 0x40); // DDPF_RGB
+        write_word(104, 0); // No alpha mask.
     }
 
-    // Each level is filtered directly from the base image, before rounding to bytes.
-    let base_end = dds.len();
-    dds.resize(base_end + extra_size, 0);
-    let (base, mipmaps) = dds.split_at_mut(base_end);
-    let pixels = base[128..].as_chunks::<4>().0;
-    let mut destination = mipmaps.as_chunks_mut::<4>().0.iter_mut();
-    for level in 1..levels {
-        filter_mip(
-            pixels,
-            width,
-            height,
-            (width >> level).max(1),
-            (height >> level).max(1),
-            |pixel| {
-                *destination.next().unwrap() =
-                    pixel.map(|value| (f64::from(value) * 255.0 + 0.5) as u8);
-            },
-        );
+    // Each mip is filtered from the base image before quantizing to the output format.
+    if format == UncompressedFormat::Rgb565 {
+        let pixel_count = width * height;
+        write_word(20, (pixel_count * 2) as u32);
+        for (offset, value) in [(88, 16), (92, 0xf800), (96, 0x07e0), (100, 0x001f)] {
+            write_word(offset, value);
+        }
+        let mut packed = Vec::new();
+        packed
+            .try_reserve_exact(128 + (pixel_count + extra_pixels) * 2)
+            .map_err(|_| "mipmapped DDS is too large")?;
+        packed.extend_from_slice(&dds[..128]);
+        let pixels = dds[128..].as_chunks::<4>().0;
+        for &pixel in pixels {
+            packed.extend(pack_rgb565(pixel.map(|value| f32::from(value) / 255.0)));
+        }
+        for (w, h) in sizes {
+            filter_mip(pixels, width, height, w, h, |pixel| {
+                packed.extend(pack_rgb565(pixel))
+            });
+        }
+        return Ok(packed);
     }
+
+    dds.try_reserve_exact(extra_pixels * 4)
+        .map_err(|_| "mipmapped DDS is too large")?;
+    let base_end = dds.len();
+    dds.resize(base_end + extra_pixels * 4, 0);
+    let (base, mips) = dds.split_at_mut(base_end);
+    let pixels = base[128..].as_chunks::<4>().0;
+    let mut destination = mips.as_chunks_mut::<4>().0.iter_mut();
+    for (w, h) in sizes {
+        filter_mip(pixels, width, height, w, h, |pixel| {
+            *destination.next().unwrap() =
+                pixel.map(|value| (f64::from(value) * 255.0 + 0.5) as u8);
+        });
+    }
+    if format == UncompressedFormat::Xrgb {
+        for pixel in dds[128..].as_chunks_mut::<4>().0 {
+            pixel[3] = 0;
+        }
+    }
+
     Ok(dds)
+}
+
+fn pack_rgb565([blue, green, red, _]: [f32; 4]) -> [u8; 2] {
+    let quantize = |value: f32, max: f64| (f64::from(value) * max).round_ties_even() as u16;
+    let packed = quantize(red, 31.0) << 11 | quantize(green, 63.0) << 5 | quantize(blue, 31.0);
+    packed.to_le_bytes()
 }
 
 pub(super) fn filter_mip(

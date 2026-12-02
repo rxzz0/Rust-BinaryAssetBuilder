@@ -341,25 +341,21 @@ fn compile_tga(
     } else {
         format
     };
+    let uncompressed = match format {
+        "A8R8G8B8" => Some(resize::UncompressedFormat::Argb),
+        "X8R8G8B8" => Some(resize::UncompressedFormat::Xrgb),
+        "R5G6B5" => Some(resize::UncompressedFormat::Rgb565),
+        "DXT1" | "DXT3" => None,
+        _ => return Err("unsupported TGA OutputFormat"),
+    };
     // These EA conversion paths round up to powers of two even when resize is disabled.
-    if (!width.is_power_of_two() || !height.is_power_of_two())
-        && matches!(format, "A8R8G8B8" | "DXT1" | "DXT3")
-    {
+    if !width.is_power_of_two() || !height.is_power_of_two() {
         decoded = resize::uncompressed_dds(decoded, width, height)?;
         width = width.next_power_of_two();
         height = height.next_power_of_two();
     }
-    let compressed = match format {
-        "DXT1" | "DXT3" => true,
-        "A8R8G8B8" => false,
-        _ => return Err("unsupported TGA OutputFormat"),
-    };
-    if !compressed {
-        return if mipmaps {
-            resize::append_uncompressed_mips(decoded, width, height)
-        } else {
-            Ok(decoded)
-        };
+    if let Some(format) = uncompressed {
+        return resize::uncompressed_levels(decoded, width, height, mipmaps, format);
     }
 
     let (header, pixels) = decoded.split_at_mut(128);
@@ -509,6 +505,63 @@ mod tests {
         assert_eq!(&single[28..32], &1u32.to_le_bytes());
         assert_eq!(&single[108..112], &0x401008u32.to_le_bytes());
         assert_eq!(&single[128..], &tga[18..]);
+    }
+
+    #[test]
+    fn tga_uncompressed_rgb_formats_match_ea_mips() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        for y in 0..4 {
+            for x in 0..4 {
+                tga.extend([
+                    17 * x + 37 * y,
+                    31 * x + 7 * y + 5,
+                    11 * x + 29 * y + 2,
+                    19 * x + 13 * y + 17,
+                ]);
+            }
+        }
+
+        let rgb565 = compile_tga(&tga, true, "R5G6B5", false).unwrap();
+        validate_dds(&rgb565).unwrap();
+        let words = rgb565.as_chunks::<4>().0;
+        assert_eq!(u32::from_le_bytes(words[5]), 32);
+        assert_eq!(
+            words[20..27]
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
+                .collect::<Vec<_>>(),
+            [0x40, 0, 16, 0xf800, 0x07e0, 0x001f, 0]
+        );
+        assert_eq!(
+            rgb565[128..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
+                .collect::<Vec<_>>(),
+            [
+                0x0020, 0x1122, 0x1a24, 0x2306, 0x2064, 0x2967, 0x3249, 0x434b, 0x38a9, 0x498b,
+                0x528d, 0x5b8f, 0x58cd, 0x61d0, 0x6ad2, 0x7bb4, 0x2105, 0x3288, 0x496c, 0x5aef,
+                0x41ea,
+            ]
+        );
+
+        let xrgb = compile_tga(&tga, true, "X8R8G8B8", false).unwrap();
+        validate_dds(&xrgb).unwrap();
+        let mut expected = compile_tga(&tga, true, "A8R8G8B8", false).unwrap();
+        expected[80] = 0x40;
+        expected[104..108].fill(0);
+        for pixel in expected[128..].as_chunks_mut::<4>().0 {
+            pixel[3] = 0;
+        }
+        assert_eq!(xrgb, expected);
     }
 
     #[test]
