@@ -380,6 +380,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
         return best;
     }
     let mut best = slow(4);
+    let mut search_won = true;
     let mut error = color_error(best, points, frequency);
     for candidate in [
         slow(3),
@@ -393,7 +394,17 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
         if distance < error {
             error = distance;
             best = candidate;
+            search_won = false;
         }
+    }
+    if explicit_alpha && search_won && count > 1 {
+        // The fit evaluates rounded palette entries. EA assigns the final selectors
+        // against the packed palette, also on partial blocks in the smaller mips.
+        let mut samples = [[0.0; 3]; 16];
+        for (sample, &rgb) in samples.iter_mut().zip(rgb) {
+            *sample = rgb.map(|channel| channel * 255.0);
+        }
+        best.selectors = packed_terrain_score(best, &samples[..rgb.len()], &[1.0; 16]).1;
     }
     best
 }

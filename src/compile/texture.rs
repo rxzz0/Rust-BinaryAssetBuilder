@@ -722,6 +722,35 @@ mod tests {
     }
 
     #[test]
+    fn tga_dxt3_and_dxt5_choose_ea_selectors_for_partial_mips() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 128;
+        tga[14] = 64;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        for y in 0..64 {
+            for x in 0..128 {
+                let base = (47 * x + 67 * y + 23) as u8;
+                tga.extend([
+                    base,
+                    base.wrapping_add(5),
+                    base.wrapping_add(10),
+                    (x * 3 + y * 2 + 10) as u8,
+                ]);
+            }
+        }
+        let expected = [0x10, 0x84, 0xef, 0x7b, 0xaa, 0xaa, 0xaa, 0xaa];
+        for format in ["DXT3", "DXT5"] {
+            let dds = compile_tga(&tga, true, format, false).unwrap();
+            let end = dds.len();
+            // The 4×2 and 2×1 mips both use interpolated color 2 for every texel.
+            assert_eq!(dds[end - 40..end - 32], expected);
+            assert_eq!(dds[end - 24..end - 16], expected);
+        }
+    }
+
+    #[test]
     fn tga_dxt1a_matches_ea_punch_through_and_mips() {
         let mut tga = vec![0; 18];
         tga[2] = 2;
