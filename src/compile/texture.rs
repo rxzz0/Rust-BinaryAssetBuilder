@@ -721,6 +721,25 @@ mod tests {
     }
 
     #[test]
+    fn dxt3_mipmaps_preserve_precision_before_rounding_alpha() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 8;
+        tga[14] = 8;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        for y in 0..8 {
+            for x in 0..8 {
+                tga.extend([81, 90, 100, 132 + 3 * x + 2 * y]);
+            }
+        }
+
+        let dds = compile_tga(&tga, true, "DXT3", false).unwrap();
+        let first_mip = &dds[128 + 4 * 16..];
+        assert_eq!(first_mip[2] >> 4, 8);
+    }
+
+    #[test]
     fn dxt3_mipmaps_zero_unused_alpha_nibbles() {
         let mut tga = vec![0; 18];
         tga[2] = 2;

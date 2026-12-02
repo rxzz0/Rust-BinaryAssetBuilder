@@ -163,7 +163,8 @@ fn append_image(
                 for row in 0..block_height {
                     for column in 0..block_width {
                         let index = row * block_width + column;
-                        let opacity = (alpha[index] * 15.0).round() as u8;
+                        // EA scales without rounding the product to f32 before quantization.
+                        let opacity = (f64::from(alpha[index]) * 15.0).round() as u8;
                         nibbles |= u64::from(opacity) << (4 * (row * 4 + column));
                     }
                 }
