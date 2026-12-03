@@ -11,6 +11,7 @@ use std::io;
 use std::path::Path;
 
 const SURFACES: [&str; 2] = ["Water", "Land"];
+const RELATIONSHIPS: [&str; 4] = ["ALLIES", "ENEMIES", "NEUTRAL", "SAME_PLAYER"];
 const LOCOMOTOR_CONDITIONS: [&str; 19] = [
     "INVALID",
     "NORMAL",
@@ -113,6 +114,9 @@ fn write_heuristic(
             }
             (Some(SAGE_NS), "MoneyHeuristic") => (16, &["Money", "Account", "Above"], None),
             (Some(SAGE_NS), "IsBuildingHeuristic") => (44, &["KindOf", "PassIfBuilding"], None),
+            (Some(SAGE_NS), "EnergyHeuristic") => {
+                (16, &["ExcessEnergy", "Above", "Relationship"], None)
+            }
             (
                 Some(SAGE_NS),
                 "AllNearbyNodesFullHeuristic"
@@ -294,6 +298,17 @@ fn write_heuristic(
             }
             binary.word(offset + 40, flag("PassIfBuilding", true)?);
         }
+        "EnergyHeuristic" => {
+            let excess = value("ExcessEnergy", "-1")
+                .parse::<i32>()
+                .map_err(|_| invalid(path, "invalid EnergyHeuristic ExcessEnergy"))?;
+            binary.word(offset + 4, excess as u32);
+            binary.word(
+                offset + 8,
+                enum_value(value("Relationship", "ENEMIES"), &RELATIONSHIPS, path)?,
+            );
+            binary.word(offset + 12, flag("Above", false)?);
+        }
         "AllNearbyNodesFullHeuristic"
         | "OpponentFundsHeuristic"
         | "ProductionAdvantageHeuristic" => {}
@@ -301,11 +316,7 @@ fn write_heuristic(
             binary.word(offset + 4, uint("NumGarrisons", "0")?);
             binary.word(
                 offset + 8,
-                enum_value(
-                    value("Relationship", "SAME_PLAYER"),
-                    &["ALLIES", "ENEMIES", "NEUTRAL", "SAME_PLAYER"],
-                    path,
-                )?,
+                enum_value(value("Relationship", "SAME_PLAYER"), &RELATIONSHIPS, path)?,
             );
             binary.word(offset + 12, flag("Above", true)?);
         }
@@ -421,6 +432,7 @@ fn write_linear_combination(
                     | "OpponentFundsHeuristic"
                     | "ProductionAdvantageHeuristic"
                     | "BridgeExistsHeuristic"
+                    | "EnergyHeuristic"
             )
         });
         let choice =

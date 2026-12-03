@@ -202,6 +202,11 @@ impl Validation<'_> {
         for child in children() {
             let name = child.tag_name().name();
             let Some(field) = shape.children.iter().find(|field| field.name == name) else {
+                if shape.choice && element == "Heuristic" {
+                    return Err(
+                        self.error(&format!("Unexpected heuristic '{name}' in '{element}'"))
+                    );
+                }
                 if module_choice {
                     self.reject(
                         shape.choice_min > 0,

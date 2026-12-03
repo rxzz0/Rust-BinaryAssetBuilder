@@ -612,6 +612,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn energy_heuristics_match_ea_in_direct_and_weighted_states() {
+        let document = Document::parse(
+            r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+                <AIStateDefinition id="Direct"><Heuristic><EnergyHeuristic/></Heuristic></AIStateDefinition>
+                <AIStateDefinition id="Weighted"><Heuristic><LinearCombinationHeuristic>
+                    <WeightedHeuristic><Heuristic>
+                        <EnergyHeuristic ExcessEnergy="-512" Above="1" Relationship="NEUTRAL"/>
+                    </Heuristic></WeightedHeuristic>
+                    <WeightedHeuristic Weight="0.75"><Heuristic>
+                        <ConstantHeuristic Weight="3"/>
+                    </Heuristic></WeightedHeuristic>
+                </LinearCombinationHeuristic></Heuristic></AIStateDefinition>
+            </AssetDeclaration>"#,
+        )
+        .unwrap();
+        let path = Path::new("Energy.xml");
+        let mut states = significant_children(document.root_element());
+        let direct = state(states.next().unwrap(), path).unwrap();
+        let weighted = state(states.next().unwrap(), path).unwrap();
+        let words = |payload: &[u8]| {
+            payload
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            words(&direct.payload),
+            [0, 1, 12, 16, 0x0fad_ec5f, u32::MAX, 1, 0]
+        );
+        assert_eq!(direct.relocations, [8, 12, u32::MAX]);
+        assert_eq!(
+            words(&weighted.payload),
+            [
+                0,
+                1,
+                12,
+                16,
+                0x0742_367a,
+                2,
+                28,
+                0.5f32.to_bits(),
+                44,
+                0.75f32.to_bits(),
+                60,
+                0x0fad_ec5f,
+                (-512_i32) as u32,
+                2,
+                1,
+                0x51fb_6d92,
+                3.0f32.to_bits(),
+            ]
+        );
+        assert_eq!(weighted.relocations, [8, 12, 24, 32, 40, u32::MAX]);
+    }
+
+    #[test]
     fn tactic_waypoint_and_team_relocations_match_ea() {
         let document = Document::parse(
             r#"<AIStrategicStateDefinition xmlns="uri:ea.com:eala:asset" id="Custom">

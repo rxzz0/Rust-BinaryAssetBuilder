@@ -32,6 +32,8 @@
 
 ## Checkpoints
 
+- Checkpoint 671 — Added native EnergyHeuristic encoding in direct and weighted AI states. Rust matches every linked file for 13 EA reference assets across three synthetic streams using the tester's schema additions, including all relationship values, defaults and signed boundaries. AI heuristic validation rejects choices absent from the loaded schema. The stock SDK schema retains its original hash. Fresh Surge Step 6 and final `streams.big` match EA. All 496 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK, root and tester copies at SHA-256 `84233D343EB6E63CA3ACB58E1C6CBC33418F1ABC85337E4278D4CA1F8A018544`.
+
 - Checkpoint 670 — Reused the native AptUI encoder for AptAptData, AptConstData, AptDatData and AptGeometryData in static streams. Both EA probes match all four linked files, with eight Apt payloads including signed geometry IDs, empty and unaligned inputs, relative and DATA paths, and an include mixed with gameplay assets. Both builds reject inheritance from the tested included AptAptData base. All 24 standalone Surge AptUI linked files, fresh Surge Step 6, and the final `streams.big` match EA. All 495 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK, root and tester copies at SHA-256 `CEA9CFAB956670381288391A5A0AEE16B422214EBC3690B6C9D18BCBBB52E7D5`.
 
 - Checkpoint 669 — Confirmed a tester-reported static dispatch gap for `AptAptData`. The same Upheaval 2.0 build succeeds using the original EA compiler. Recorded the native static-stream fix and EA comparison as the next task. Five-hour usage was 97% used at the check.
