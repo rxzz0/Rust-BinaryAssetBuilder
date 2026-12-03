@@ -345,6 +345,11 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     } else {
         Quantization::Cluster
     };
+    let projection = if matches!(mode, Mode::Dxt1 | Mode::Dxt1ThreeColor) {
+        RangeProjection::Normalized
+    } else {
+        RangeProjection::Direct
+    };
     let slow = |colors| {
         if count == 1 {
             let bytes = rgb[0].map(|value| (value * 255.0).round() as u8);
@@ -372,7 +377,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     };
     if matches!(mode, Mode::Dxt1ThreeColor | Mode::Dxt1Alpha) {
         let mut best = slow(3);
-        let quick = fast(rgb, 3, RangeProjection::Texture);
+        let quick = fast(rgb, 3, projection);
         let limit = mode == Mode::Dxt1Alpha;
         let error = |candidate: Candidate| {
             let palette = candidate.palette(false);
@@ -401,11 +406,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     let mut best = slow(4);
     let mut search_won = true;
     let mut error = color_error(best, points, frequency);
-    for candidate in [
-        slow(3),
-        fast(rgb, 3, RangeProjection::Texture),
-        fast(rgb, 4, RangeProjection::Texture),
-    ] {
+    for candidate in [slow(3), fast(rgb, 3, projection), fast(rgb, 4, projection)] {
         if explicit_alpha && candidate.colors == 3 {
             continue;
         }
@@ -927,7 +928,12 @@ pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
 }
 
 pub(in crate::compile) fn range_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
-    fast(&bgr.map(|[b, g, r]| [r, g, b]), 4, RangeProjection::Terrain).pack(4, 4)
+    fast(
+        &bgr.map(|[b, g, r]| [r, g, b]),
+        4,
+        RangeProjection::Normalized,
+    )
+    .pack(4, 4)
 }
 
 fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
@@ -946,7 +952,7 @@ fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
     }
     let points = &points[..len];
     let counts = &counts[..len];
-    let range = fast(rgb, 4, RangeProjection::Terrain);
+    let range = fast(rgb, 4, RangeProjection::Normalized);
     let mut endpoints = if len == 2 {
         fit_colors(points, counts, 4).endpoints
     } else {
@@ -983,7 +989,7 @@ fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
 pub(in crate::compile) fn fit_solid_terrain_rgb([b, g, r]: Color) -> [u8; 8] {
     static GRID: OnceLock<SolidGrid> = OnceLock::new();
     let rgb = [r, g, b];
-    let range = fast(&[rgb], 4, RangeProjection::Terrain);
+    let range = fast(&[rgb], 4, RangeProjection::Normalized);
     let sample = [rgb.map(|value| value * 255.0)];
     let [red, green, blue] = sample[0].map(|value| value.round() as u8);
     let mut search = if red == green && green == blue {
@@ -1221,8 +1227,8 @@ fn build_solid_grid(terrain: bool) -> SolidGrid {
 
 #[derive(Clone, Copy)]
 enum RangeProjection {
-    Texture,
-    Terrain,
+    Direct,
+    Normalized,
 }
 
 fn fast(rgb: &[Color], colors: usize, projection: RangeProjection) -> Candidate {
@@ -1265,8 +1271,8 @@ fn fast(rgb: &[Color], colors: usize, projection: RangeProjection) -> Candidate 
         }
     }
     let axis = match projection {
-        RangeProjection::Texture => principal_axis(matrix, 2, true),
-        RangeProjection::Terrain => terrain_range_axis(matrix),
+        RangeProjection::Direct => principal_axis(matrix, 2, true),
+        RangeProjection::Normalized => terrain_range_axis(matrix),
     };
     if axis == [0.0; 3] {
         return solid();
@@ -1276,9 +1282,9 @@ fn fast(rgb: &[Color], colors: usize, projection: RangeProjection) -> Candidate 
     for &point in points {
         let pos = dot_single(subtract(point, mean).map(round), axis);
         let pos = match projection {
-            RangeProjection::Texture => pos,
+            RangeProjection::Direct => pos,
             // EA rounds the projection after adding a bias for its signed bit comparison.
-            RangeProjection::Terrain => round(pos * inverse_length + 128.0) - 128.0,
+            RangeProjection::Normalized => round(pos * inverse_length + 128.0) - 128.0,
         };
         extent[0] = extent[0].max(pos);
         extent[1] = extent[1].min(pos);
@@ -1296,11 +1302,11 @@ fn fast(rgb: &[Color], colors: usize, projection: RangeProjection) -> Candidate 
             if outside[0] != outside[1] {
                 let index = usize::from(outside[1]);
                 let (delta, t) = match projection {
-                    RangeProjection::Texture => {
+                    RangeProjection::Direct => {
                         let delta = subtract(ends[1 - index], ends[index]);
                         (delta, (edge - ends[index][i]) / delta[i])
                     }
-                    RangeProjection::Terrain => {
+                    RangeProjection::Normalized => {
                         let delta = subtract(ends[0], ends[1]);
                         let t = round((edge - ends[1][i]) / delta[i]);
                         // EA clips from the lower projection and rounds before shifting the upper end.

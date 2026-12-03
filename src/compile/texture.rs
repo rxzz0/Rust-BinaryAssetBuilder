@@ -701,6 +701,26 @@ mod tests {
     }
 
     #[test]
+    fn dxt1_opaque_range_uses_normalized_projection() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        let colors = [[72, 85, 205, 255], [73, 83, 203, 255]];
+        for index in [0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1] {
+            tga.extend(colors[index]);
+        }
+
+        let dds = compile_tga(&tga, false, "DXT1", false).unwrap();
+        assert_eq!(
+            &dds[128..],
+            &[0x89, 0xc2, 0xa9, 0xca, 0x65, 0xa5, 0x5a, 0xa6]
+        );
+    }
+
+    #[test]
     fn dds_checks_cube_faces_and_volume_mip_slices() {
         for (caps, depth, levels, blocks) in [
             (0xfe00, 0, 2, 30),       // Six faces with 8x8 and 4x4 levels.
