@@ -1362,11 +1362,10 @@ impl Compiler<'_> {
                 .find_map(|root| {
                     let candidate = root.join(bucket).join(path);
                     if candidate.is_file() {
-                        // SDK AptUI and map builds search Mods through `./Mods`.
-                        // Preserve that spelling in manifest source names.
+                        // EA's map build preserves `./Mods` in source names.
+                        // Mod Studio's AptUI build uses `.\Mods`, which EA normalizes.
                         let relative_mods_path = alias == "data"
-                            && (self.reference_directory.is_none()
-                                || self.reference_mode == ReferenceMode::Map)
+                            && self.reference_mode == ReferenceMode::Map
                             && root == &self.root.join("Mods");
                         return Some((candidate, relative_mods_path));
                     }

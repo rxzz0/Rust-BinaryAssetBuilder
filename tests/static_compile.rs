@@ -174,7 +174,7 @@ fn apt_ui_accepts_redirected_directory_without_allowing_external_files() {
     let manifest = Manifest::parse(&manifest_bytes).unwrap();
     assert_eq!(
         manifest.assets[0].source_file_name,
-        b"DATA:./mods/reborn/data/aptui/assets/briefing.xml"
+        b"DATA:mods/reborn/data/aptui/assets/briefing.xml"
     );
     let names = [
         "briefing.manifest",
