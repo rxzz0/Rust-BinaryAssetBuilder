@@ -6,7 +6,7 @@ use super::{
 };
 use crate::compile::{
     CompiledAsset, Compiler, SAGE_NS, escape_xml, has_content, hash_source_bytes, hash_source_file,
-    hash_xml, invalid, memory_stream_hash, required,
+    hash_xml, invalid, memory_stream_hash, required, warning,
 };
 use crate::hash::asset_string_hash;
 use roxmltree::{Document, Node};
@@ -166,7 +166,7 @@ impl Compiler<'_> {
                 let header_path = match inherited_header {
                     Some(header) => header,
                     None => {
-                        self.resolve_music_event_header(
+                        self.resolve_pathfinder_file(
                             path,
                             required(effective, EVENT_HEADER, path)?,
                         )?
@@ -179,7 +179,7 @@ impl Compiler<'_> {
                 let event = header
                     .and_then(|header| header.lookup("PATH_EVENT_", name))
                     .unwrap_or_else(|| {
-                        eprintln!("Warning: Pathfinder header has no PATH_EVENT_{name}");
+                        warning(format_args!("Pathfinder header has no PATH_EVENT_{name}"));
                         0
                     });
                 let transferable = match effective.attribute("IsXferable").unwrap_or("true").trim()
@@ -218,27 +218,40 @@ impl Compiler<'_> {
             }
             "PathMusicTrack" => {
                 validate_attributes(node, &["id", "File", "Type", TRACK_HEADER], path)?;
-                let file = self.resolve(path, required(node, "File", path)?)?;
-                let header_path = self.resolve(path, required(node, TRACK_HEADER, path)?)?;
-                let header = self.music_header(header_path.clone())?;
-                let handle = header.get("PATH_TRACK_", name, path)?;
+                let (file, file_name) =
+                    self.resolve_pathfinder_file(path, required(node, "File", path)?)?;
+                let (header, header_name) =
+                    self.resolve_pathfinder_file(path, required(node, TRACK_HEADER, path)?)?;
+                let header = header.map(|file| self.music_header(file)).transpose()?;
+                let handle = header
+                    .and_then(|header| header.lookup("PATH_TRACK_", name))
+                    .unwrap_or_else(|| {
+                        warning(format_args!("Pathfinder header has no PATH_TRACK_{name}"));
+                        0
+                    });
                 let track_type = match required(node, "Type", path)? {
                     "MAIN" => 0,
                     "OVERLAY_0" => 1,
                     _ => return Err(invalid(path, "invalid Pathfinder track type")),
                 };
-                let track_hash = hash_source_file(&file, io::sink())?;
+                let track_hash = if let Some(file) = file {
+                    let hash = hash_source_file(&file, io::sink())?;
+                    custom_data = Some(crate::compile::CustomData::Source(file, hash));
+                    hash
+                } else {
+                    custom_data = Some(crate::compile::CustomData::Bytes(Vec::new()));
+                    0
+                };
                 for attribute in node.attributes() {
                     match attribute.name() {
                         "File" => mix.push(track_hash),
-                        TRACK_HEADER => mix.push(header.hash),
+                        TRACK_HEADER => mix.push(header.map_or(0, |header| header.hash)),
                         _ => {}
                     }
                 }
                 let mut payload = encode_words([0, 0, 0, track_type, 0, 0, handle]);
-                append_path(&mut payload, 4, &file)?;
-                append_path(&mut payload, 16, &header_path)?;
-                custom_data = Some(crate::compile::CustomData::Source(file, track_hash));
+                append_path(&mut payload, 4, &file_name);
+                append_path(&mut payload, 16, &header_name);
                 relocations.extend([8, 20]);
                 (payload, 0x9f12_cf33, 0x9f12_cf3a, 22, None)
             }
@@ -318,8 +331,7 @@ impl Compiler<'_> {
                 required(parent, EVENT_HEADER, &candidate.path)?,
             ),
         };
-        let (header, inherited_path) =
-            self.resolve_music_event_header(header_source, header_value)?;
+        let (header, inherited_path) = self.resolve_pathfinder_file(header_source, header_value)?;
         let mut xml = String::from("<PathMusicEvent");
         for attribute in parent.attributes() {
             let name = attribute.name();
@@ -349,7 +361,7 @@ impl Compiler<'_> {
         Ok(Some((xml, header)))
     }
 
-    fn resolve_music_event_header(
+    fn resolve_pathfinder_file(
         &self,
         path: &Path,
         value: &str,
@@ -360,7 +372,7 @@ impl Compiler<'_> {
                 Ok((Some(file), name))
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                eprintln!("Warning: {error}");
+                warning(format_args!("{error}"));
                 let value = value.trim().replace('\\', "/");
                 let name = match value.split_once(':') {
                     Some((alias, relative)) if alias.eq_ignore_ascii_case("AUDIO") => {
@@ -388,41 +400,51 @@ impl Compiler<'_> {
                 let bytes = fs::read(path).map_err(|error| invalid(path, error))?;
                 let length = u32::try_from(bytes.len())
                     .map_err(|_| invalid(path, "Pathfinder header is too large"))?;
-                let text = std::str::from_utf8(&bytes).map_err(|error| invalid(path, error))?;
-                let mut values = HashMap::new();
-                for line in text.lines() {
-                    let mut words = line.split_ascii_whitespace();
-                    if let (Some("#define"), Some(key), Some(value)) =
-                        (words.next(), words.next(), words.next())
-                        && (key.starts_with("PATH_EVENT_") || key.starts_with("PATH_TRACK_"))
-                    {
-                        let value = value.strip_prefix("0x").ok_or_else(|| {
-                            invalid(path, "expected a hexadecimal Pathfinder handle")
-                        })?;
-                        let value =
-                            u32::from_str_radix(value, 16).map_err(|error| invalid(path, error))?;
-                        values.insert(key.to_ascii_lowercase(), value);
-                    }
-                }
-                Ok(entry.insert(Header {
-                    values,
-                    hash: hash_source_bytes(&bytes, length),
-                }))
+                Ok(entry.insert(Header::parse(&bytes, length)))
             }
         }
     }
 }
 
 impl Header {
-    fn get(&self, prefix: &str, name: &str, path: &Path) -> io::Result<u32> {
-        self.lookup(prefix, name)
-            .ok_or_else(|| invalid(path, format!("Pathfinder header has no {prefix}{name}")))
+    fn parse(bytes: &[u8], length: u32) -> Self {
+        let mut values = HashMap::new();
+        for line in bytes.split(|&byte| byte == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            // EA stops reading the header when a line overflows its 512-byte buffer.
+            if line.len() >= 512 {
+                break;
+            }
+            let line = String::from_utf8_lossy(line.split(|&byte| byte == 0).next().unwrap());
+            if !line.contains("#define") {
+                continue;
+            }
+            let Some((_, hex)) = line.split_once("0x") else {
+                continue;
+            };
+            // EA uses the first lowercase 0x on the line and parses a signed Windows long.
+            let handle = hex
+                .chars()
+                .map_while(|character| character.to_digit(16))
+                .fold(0_i32, |value, digit| {
+                    value.saturating_mul(16).saturating_add(digit as i32)
+                }) as u32;
+            for prefix in ["PATH_EVENT_", "PATH_TRACK_"] {
+                if let Some((_, rest)) = line.split_once(prefix)
+                    && let Some((name, _)) = rest.split_once(' ')
+                {
+                    values.entry(format!("{prefix}{name}")).or_insert(handle);
+                }
+            }
+        }
+        Self {
+            values,
+            hash: hash_source_bytes(bytes, length),
+        }
     }
 
     fn lookup(&self, prefix: &str, name: &str) -> Option<u32> {
-        self.values
-            .get(&format!("{prefix}{name}").to_ascii_lowercase())
-            .copied()
+        self.values.get(&format!("{prefix}{name}")).copied()
     }
 }
 
@@ -463,14 +485,12 @@ fn append_attribute(xml: &mut String, name: &str, value: &str) {
     xml.push('"');
 }
 
-fn append_path(payload: &mut Vec<u8>, field: usize, path: &Path) -> io::Result<()> {
-    let text = sdk_path(path)?;
+fn append_path(payload: &mut Vec<u8>, field: usize, text: &str) {
     let offset = payload.len() as u32;
     payload[field..field + 4].copy_from_slice(&(text.len() as u32).to_le_bytes());
     payload[field + 4..field + 8].copy_from_slice(&offset.to_le_bytes());
     payload.extend_from_slice(text.as_bytes());
     payload.resize((payload.len() + 1).next_multiple_of(4), 0);
-    Ok(())
 }
 
 fn sdk_path(path: &Path) -> io::Result<String> {
