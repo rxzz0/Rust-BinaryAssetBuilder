@@ -20,11 +20,9 @@ pub(super) fn read_assets(directory: &Path) -> io::Result<Vec<Archive>> {
     for path in paths {
         let bytes = read_with_context(&path, fs::read)?;
         let asset = parse_asset(&path, &bytes)?;
+        // EA AssetMerger keeps the first archive for each ID in path order.
         if !seen.insert(asset.id) {
-            return Err(invalid(
-                &path,
-                format!("duplicate precompiled asset {}", asset.name),
-            ));
+            continue;
         }
         let sidecar = path.with_file_name(custom_data_name(&asset));
         let custom_data = sidecars.remove(&sidecar_key(&sidecar));

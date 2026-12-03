@@ -395,6 +395,36 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_archives_keep_the_first_in_ea_path_order() {
+        let stream = TestStream::new();
+        let directory = stream.0.join("archives");
+        let input = stream.0.join("mod.manifest");
+        let first = directory.join("Alpha");
+        fs::create_dir(&first).unwrap();
+        stream.archive("REPLACE", b"head");
+        fs::rename(
+            directory.join("folder/W3DAnimation.REPLACE.asset"),
+            first.join("W3DAnimation.REPLACE.asset"),
+        )
+        .unwrap();
+        stream.archive("Replace", b"last");
+
+        assert_eq!(merge_assets(&input, &directory).unwrap(), 1);
+        let raw = fs::read(&input).unwrap();
+        let merged = Manifest::parse(&raw).unwrap();
+        assert_eq!(merged.assets.len(), 2);
+        assert_eq!(merged.assets[0].name, b"W3DAnimation:REPLACE");
+        assert_eq!(merged.assets[1].name, b"W3DAnimation:Keep");
+        assert_eq!(
+            fs::read(input.with_extension("bin")).unwrap(),
+            [&CHECKSUM.to_le_bytes()[..], b"headkeep"].concat()
+        );
+        check_linked_files(&input, &merged).unwrap();
+        assert_eq!(merge_assets(&input, &directory).unwrap(), 1);
+        assert_eq!(fs::read(input).unwrap(), raw);
+    }
+
+    #[test]
     fn failed_merge_preserves_every_linked_file() {
         let stream = TestStream::new();
         let root = &stream.0;

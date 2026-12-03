@@ -2,7 +2,7 @@
 
 ## Open work
 
-- **Upheaval tester verification.** The static build now supports all four AptUI payload types. The EA comparisons pass on synthetic menu includes and a mixed asset stream. Retest the complete Upheaval 2.0 build with the installed checkpoint 670 executable.
+- **Upheaval tester verification.** Step 6 supports all four AptUI payload types. Step 7 now follows EA's duplicate precedence for loose `.asset` inputs. Retest the complete Upheaval 2.0 build with the checkpoint 672 executable and Merge Assets enabled.
 
 - **Map build performance.** Map builds take a long time. Profile the map build stages in a later pass.
 
@@ -31,6 +31,8 @@
 - **SDK tool parity.** Native XInclude covers the verified XPath 1.0, `element()`, `xpath1()`, namespace and ordered fallback cases. Its portable text decoder handles UTF-8, UTF-16, UTF-32, ASCII, Latin-1 and Windows-1252. Windows builds also handle the verified Central European, Cyrillic, Turkish, Hebrew, Arabic, Baltic, Vietnamese, Japanese, Chinese and Korean labels. Some malformed multibyte sequences decode differently from .NET. The probes and decoding comparison are in `target/sdk-parity-651`. Rust matches the tested RA3 draw verifier checks. EA rejects invalid optional fields such as `ConditionsYes="NONE"` and a command reference containing a replacement character, both standalone and inherited. Rust currently warns and drops invalid optional values. Resident mode, the EA plugin and metrics interfaces, and W3XViewer have no Rust equivalent.
 
 ## Checkpoints
+
+- Checkpoint 672 — Fixed Step 7 for duplicate loose `.asset` inputs. Rust keeps the first archive for an asset ID in EA's path order and takes the sidecar from that archive's directory. All 11 synthetic EA merge comparisons match byte for byte. Fresh Surge Step 6 and final `streams.big` match EA. All 497 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK, root and tester copies at SHA-256 `C069E5B98164027B33490EF43CF70816B41C0046991C15493BD88AEF5F6C47F1`.
 
 - Checkpoint 671 — Added native EnergyHeuristic encoding in direct and weighted AI states. Rust matches every linked file for 13 EA reference assets across three synthetic streams using the tester's schema additions, including all relationship values, defaults and signed boundaries. AI heuristic validation rejects choices absent from the loaded schema. The stock SDK schema retains its original hash. Fresh Surge Step 6 and final `streams.big` match EA. All 496 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK, root and tester copies at SHA-256 `84233D343EB6E63CA3ACB58E1C6CBC33418F1ABC85337E4278D4CA1F8A018544`.
 
