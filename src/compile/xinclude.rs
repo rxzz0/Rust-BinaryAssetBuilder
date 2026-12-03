@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+#[cfg(windows)]
+mod code_page;
 mod xpath;
 
 const XI_NS: &str = "http://www.w3.org/2001/XInclude";
@@ -25,11 +27,14 @@ enum TextEncoding {
     Ascii,
     Latin1,
     Windows1252,
+    #[cfg(windows)]
+    CodePage(u32),
 }
 
 impl TextEncoding {
     fn parse(label: &str) -> Option<Self> {
-        match label.to_ascii_lowercase().as_str() {
+        let label = label.to_ascii_lowercase();
+        match label.as_str() {
             "utf-8" => Some(Self::Utf8),
             "utf-16" | "utf-16le" | "unicode" => Some(Self::Utf16Le),
             "utf-16be" | "unicodefffe" => Some(Self::Utf16Be),
@@ -38,11 +43,14 @@ impl TextEncoding {
             "us-ascii" | "ascii" => Some(Self::Ascii),
             "iso-8859-1" | "latin1" => Some(Self::Latin1),
             "windows-1252" => Some(Self::Windows1252),
+            #[cfg(windows)]
+            _ => code_page::number(&label).map(Self::CodePage),
+            #[cfg(not(windows))]
             _ => None,
         }
     }
 
-    fn decode(self, bytes: &[u8]) -> String {
+    fn decode(self, bytes: &[u8]) -> Option<String> {
         const BOM: &[(TextEncoding, &[u8])] = &[
             (TextEncoding::Utf32Le, b"\xff\xfe\0\0"),
             (TextEncoding::Utf32Be, b"\0\0\xfe\xff"),
@@ -54,7 +62,7 @@ impl TextEncoding {
             .iter()
             .find_map(|&(encoding, bom)| bytes.strip_prefix(bom).map(|rest| (encoding, rest)))
             .unwrap_or((self, bytes));
-        match encoding {
+        Some(match encoding {
             Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
             Self::Utf16Le | Self::Utf16Be => {
                 let (units, remainder) = bytes.as_chunks::<2>();
@@ -96,7 +104,9 @@ impl TextEncoding {
                     })
                     .collect()
             }
-        }
+            #[cfg(windows)]
+            Self::CodePage(number) => return code_page::decode(number, bytes),
+        })
     }
 }
 
@@ -164,7 +174,7 @@ impl Compiler<'_> {
             let fragment = self.resolve(path, href).and_then(|target| {
                 if parse == "text" {
                     let label = include.attribute("encoding").unwrap_or("utf-8");
-                    let encoding = TextEncoding::parse(label).ok_or_else(|| {
+                    let unavailable = || {
                         io::Error::new(
                             io::ErrorKind::NotFound,
                             format!(
@@ -172,8 +182,11 @@ impl Compiler<'_> {
                                 target.display()
                             ),
                         )
-                    })?;
-                    let text = encoding.decode(&read_with_context(&target, fs::read)?);
+                    };
+                    let encoding = TextEncoding::parse(label).ok_or_else(unavailable)?;
+                    let text = encoding
+                        .decode(&read_with_context(&target, fs::read)?)
+                        .ok_or_else(unavailable)?;
                     let mut fragment = String::new();
                     write_included_text(&text, &mut fragment);
                     Ok(fragment)
