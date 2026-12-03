@@ -332,6 +332,11 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     }
     let points = &point[..count];
     let frequency = &frequency[..count];
+    let quantization = if count == 2 && matches!(mode, Mode::Dxt1 | Mode::Dxt1ThreeColor) {
+        Quantization::OpaquePair
+    } else {
+        Quantization::Cluster
+    };
     let slow = |colors| {
         if count == 1 {
             let bytes = rgb[0].map(|value| (value * 255.0).round() as u8);
@@ -348,6 +353,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
                 frequency,
                 colors,
                 explicit_alpha && colors == 4,
+                quantization,
             );
             let unique = encoded.selectors;
             for (dest, item) in encoded.selectors.iter_mut().zip(members) {
@@ -852,8 +858,14 @@ fn quantize_fit(
     frequency: &[f64],
     requested: usize,
     explicit_alpha: bool,
+    quantization: Quantization,
 ) -> Candidate {
-    let [a, b] = fit.endpoints;
+    let [a, b] = match quantization {
+        // The opaque two-point fit visits the two distinct colors in reverse
+        // encounter order. Sorting by color changes tie breaking.
+        Quantization::OpaquePair => [points[1], points[0]],
+        _ => fit.endpoints,
+    };
     let extrapolate = |pos: f64| std::array::from_fn(|i| a[i] + pos * (b[i] - a[i]));
     let mut best = (Candidate::new([[0; 3]; 2], 4), f64::INFINITY);
     let mut consider = |colors, lo, hi| {
@@ -862,7 +874,7 @@ fn quantize_fit(
             points,
             frequency,
             colors,
-            Quantization::Cluster,
+            quantization,
         );
         if result.1 < best.1 {
             best = result;
@@ -1005,6 +1017,7 @@ fn packed_terrain_score(
 #[derive(Clone, Copy)]
 enum Quantization {
     Cluster,
+    OpaquePair,
     FourColor,
 }
 
@@ -1015,7 +1028,8 @@ fn quantize(
     colors: usize,
     quantization: Quantization,
 ) -> (Candidate, f64) {
-    let four_color = matches!(quantization, Quantization::FourColor);
+    let second_endpoint_first = matches!(quantization, Quantization::FourColor);
+    let weight_before_squaring = !matches!(quantization, Quantization::Cluster);
     let lower = endpoints.map(|point| {
         std::array::from_fn::<_, 3, _>(|i| {
             // Unweight before scaling so saturated endpoints reach byte 255 exactly.
@@ -1034,7 +1048,7 @@ fn quantize(
     let pair = |a: f64, b: f64| a + b - (a - b).abs();
     for mask in 0..64 {
         let endpoints = std::array::from_fn(|endpoint| {
-            let low_bit = endpoint ^ usize::from(four_color);
+            let low_bit = endpoint ^ usize::from(second_endpoint_first);
             std::array::from_fn(|i| {
                 (lower[endpoint][i] + ((mask >> (i * 2 + low_bit)) & 1)).min(MAX_CODE[i])
             })
@@ -1046,9 +1060,9 @@ fn quantize(
             let frequency = weight * probability;
             let error = palette.map(|entry| {
                 let d = subtract(point, entry);
-                if four_color {
-                    // The four-color search weights the channel delta before the
-                    // second multiplication. The rounding affects ties between endpoints.
+                if weight_before_squaring {
+                    // Weight the channel delta before the second multiplication.
+                    // The rounding affects ties between endpoints.
                     (d[0] * frequency) * d[0]
                         + (d[1] * frequency) * d[1]
                         + (d[2] * frequency) * d[2]
