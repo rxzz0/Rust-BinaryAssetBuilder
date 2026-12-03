@@ -701,6 +701,42 @@ mod tests {
     }
 
     #[test]
+    fn dxt1_mixed_ranks_full_four_color_fit_with_shared_search() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        for [r, g, b] in [
+            [184, 39, 127],
+            [181, 38, 126],
+            [184, 39, 127],
+            [186, 39, 121],
+            [186, 39, 121],
+            [184, 39, 127],
+            [181, 38, 126],
+            [186, 39, 121],
+            [181, 38, 126],
+            [186, 39, 121],
+            [184, 39, 127],
+            [184, 39, 127],
+            [184, 39, 127],
+            [181, 38, 126],
+            [184, 39, 127],
+            [186, 39, 121],
+        ] {
+            tga.extend([b, g, r, 255]);
+        }
+
+        let dds = compile_tga(&tga, false, "DXT1", false).unwrap();
+        assert_eq!(
+            &dds[128..],
+            &[0x4f, 0xb9, 0x30, 0xb1, 0xae, 0xba, 0xab, 0xae]
+        );
+    }
+
+    #[test]
     fn dxt1_opaque_range_uses_normalized_projection() {
         let mut tga = vec![0; 18];
         tga[2] = 2;

@@ -360,6 +360,11 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
             }
         } else {
             let fit = fit_colors(points, frequency, colors);
+            let quantization = if mode == Mode::Dxt1 && fit.colors == 4 && count > 2 {
+                Quantization::FourColor
+            } else {
+                quantization
+            };
             let mut encoded = quantize_fit(
                 fit,
                 points,
