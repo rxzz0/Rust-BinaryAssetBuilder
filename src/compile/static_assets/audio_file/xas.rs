@@ -27,10 +27,14 @@ pub(super) fn encode(wave: &Wave<'_>, streamed: bool, header: &[u8]) -> Vec<u8> 
             submitted / FRAME_SAMPLES
         };
         let packets = end_packet - start;
+        // A wide channel layout can need several batches before a packet is ready.
+        if packets == 0 {
+            continue;
+        }
         let count = (frames - start * FRAME_SAMPLES).min(packets * FRAME_SAMPLES);
         let end = block_header(&mut out, packets * packet_bytes, count, streamed && last);
         for packet in start..end_packet {
-            for &channel in channel_order {
+            for channel in channel_order.clone() {
                 let samples = std::array::from_fn(|i| {
                     let sample_frame = (packet * FRAME_SAMPLES + i).min(frames - 1);
                     wave.sample(sample_frame * channels + channel)
@@ -108,6 +112,26 @@ fn encode_lane(input: &[f32; 32], seeds: [i32; 2]) -> (usize, u32, [u8; 30]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_wide_layout_waits_for_a_complete_packet() {
+        let samples = vec![128; 499 * 64];
+        let wave = Wave {
+            rate: 44_100,
+            channels: 64,
+            sample_bytes: 1,
+            samples: &samples,
+        };
+        let output = encode(&wave, true, &[]);
+        let mut blocks = output.as_slice();
+        for expected in [(4872, 128), (4872, 128), (4872, 128), (0x8000_1328, 115)] {
+            let size = u32::from_be_bytes(blocks[..4].try_into().unwrap());
+            let frames = u32::from_be_bytes(blocks[4..8].try_into().unwrap());
+            assert_eq!((size, frames), expected);
+            blocks = &blocks[(size & 0x7fff_ffff) as usize..];
+        }
+        assert!(blocks.is_empty());
+    }
 
     #[test]
     fn encodes_exact_constant_samples() {

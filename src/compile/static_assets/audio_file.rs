@@ -1,9 +1,10 @@
 use super::binary::BinaryData;
 use super::{declaration_id, encode_words, validate_attributes};
 use crate::compile::{
-    CompiledAsset, Compiler, CustomData, has_content, hash_source_file, hash_xml, invalid,
-    memory_stream_hash, required,
+    CompiledAsset, Compiler, CustomData, has_content, hash_source_file, hash_source_file_with,
+    hash_xml, invalid, memory_stream_hash, required,
 };
+use crate::hash::fast_hash_with_signed_tail;
 use roxmltree::Node;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -173,7 +174,7 @@ impl AudioFileInput {
             xml_hash,
         } = self;
         let mut bytes = Vec::new();
-        let file_hash = hash_source_file(&file, &mut bytes)?;
+        let file_hash = hash_source_file_with(&file, &mut bytes, fast_hash_with_signed_tail)?;
         let mut wave = Wave::parse(&bytes, &file)?;
         let resampled;
         if let Some(rate) = sample_rate {
@@ -326,7 +327,7 @@ impl<'a> Wave<'a> {
         let bits = word(14);
         let sample_bytes = usize::from(bits / 8);
         if !supported_format
-            || !matches!(channels, 1 | 2 | 4 | 6)
+            || !(1..=64).contains(&channels)
             || !matches!(bits, 8 | 16 | 24)
             || usize::from(word(12)) != usize::from(channels) * sample_bytes
             || rate == 0
@@ -337,7 +338,7 @@ impl<'a> Wave<'a> {
         {
             return Err(invalid(
                 path,
-                "expected 8-, 16-, or 24-bit PCM WAV with 1, 2, 4 or 6 channels",
+                "expected 8-, 16-, or 24-bit PCM WAV with 1 to 64 channels",
             ));
         }
         Ok(Self {
@@ -352,14 +353,14 @@ impl<'a> Wave<'a> {
         (self.samples.len() / (self.sample_bytes * usize::from(self.channels))) as u32
     }
 
-    fn channel_order(&self) -> &'static [usize] {
-        match self.channels {
-            1 => &[0],
-            2 => &[0, 1],
-            4 => &[0, 1, 3, 2],
-            6 => &[0, 2, 1, 4, 5, 3],
-            _ => unreachable!("WAV channel count was validated"),
-        }
+    fn channel_order(&self) -> impl ExactSizeIterator<Item = usize> + Clone + use<> {
+        let surround_order: Option<&[usize]> = match self.channels {
+            4 => Some(&[0, 1, 3, 2]),
+            6 => Some(&[0, 2, 1, 4, 5, 3]),
+            _ => None,
+        };
+        (0..usize::from(self.channels))
+            .map(move |channel| surround_order.map_or(channel, |order| order[channel]))
     }
 
     fn sample(&self, index: usize) -> i16 {
@@ -398,7 +399,7 @@ fn pcm_data(wave: &Wave<'_>, streamed: bool, header: &[u8]) -> Vec<u8> {
         let last = streamed && start + count == frames;
         let end = block_header(&mut output, count * 2 * channels, count, last);
         for frame in start..start + count {
-            for &channel in order {
+            for channel in order.clone() {
                 let sample = wave.sample(frame * channels + channel);
                 // The SDK's PCM encoder scales signed 16-bit samples toward zero.
                 output.extend((sample - sample.signum()).to_be_bytes());
