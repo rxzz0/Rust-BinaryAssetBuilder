@@ -1369,6 +1369,54 @@ fn sdk_static_preserves_references_to_assets_in_commented_includes() {
 }
 
 #[test]
+fn sdk_static_compiles_all_apt_payload_types_from_a_menu_include() {
+    use binary_asset_builder::compile::compile_apt_ui;
+
+    let root = scratch_root();
+    let data = root.join("Mods/Test/Data");
+    let menu = data.join("MenuGUI");
+    let input = data.join("mod.xml");
+    let output = root.join("builtmods");
+    fs::create_dir_all(&menu).unwrap();
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <Includes><Include type="all" source="MenuGUI/Menu.xml"/></Includes>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    fs::write(
+        menu.join("Menu.xml"),
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <AptGeometryData id="Shape" File="Shape.geom" AptID="-3"/>
+            <AptDatData id="Menu" File="Menu.dat"/>
+            <AptConstData id="Menu" File="Menu.const"/>
+            <AptAptData id="Menu" File="Menu.apt"/>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    fs::write(menu.join("Shape.geom"), [0x80, 0x81, 0x82]).unwrap();
+    fs::write(menu.join("Menu.dat"), [0x83, 0x84]).unwrap();
+    fs::write(menu.join("Menu.const"), [0x85]).unwrap();
+    fs::write(menu.join("Menu.apt"), [0x86; 5]).unwrap();
+
+    let apt_stream = compile_apt_ui(&input, &root).unwrap();
+    compile_sdk_static(&input, &root, &output).unwrap();
+    let stream = output.join("mods/test/data/mod");
+    for (extension, expected) in [
+        ("manifest", apt_stream.manifest),
+        ("bin", apt_stream.files.bin),
+        ("imp", apt_stream.files.imp),
+        ("relo", apt_stream.files.relo),
+    ] {
+        assert_eq!(
+            fs::read(stream.with_extension(extension)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn sdk_static_orders_assets_by_schema_and_local_dependencies() {
     let root = scratch_root();
     let data = root.join("Mods/Test/Data");

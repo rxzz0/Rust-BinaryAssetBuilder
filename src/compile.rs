@@ -1295,9 +1295,14 @@ impl Compiler<'_> {
         path: &Path,
         source: &str,
     ) -> io::Result<CompiledAsset> {
-        let mut asset = static_assets::compile_asset_with_resolver(node, path, source, |value| {
-            self.resolve(path, value)
-        })?;
+        let mut asset = match node.tag_name().name() {
+            "AptAptData" | "AptConstData" | "AptDatData" | "AptGeometryData" => {
+                self.compile_apt_asset(node, path, source)?
+            }
+            _ => static_assets::compile_asset_with_resolver(node, path, source, |value| {
+                self.resolve(path, value)
+            })?,
+        };
         if matches!(
             self.reference_mode,
             ReferenceMode::SdkStatic | ReferenceMode::Map
