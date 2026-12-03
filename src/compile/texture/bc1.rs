@@ -676,6 +676,176 @@ fn fit_order(
     }
     best
 }
+
+fn fit_centered_four_colors(points: &[Color], weights: &[f64]) -> [Color; 2] {
+    let count = points.len();
+    let scale = 1.0 / weights.iter().sum::<f64>();
+    let mean: Color = std::array::from_fn(|i| {
+        points
+            .iter()
+            .zip(weights)
+            .map(|(p, &w)| p[i] * w)
+            .sum::<f64>()
+            * scale
+    });
+    let mut centered = [[0.0; 3]; 16];
+    let mut probabilities = [0.0; 16];
+    for i in 0..count {
+        centered[i] = subtract(points[i], mean);
+        probabilities[i] = weights[i] * scale;
+    }
+    let points = &centered[..count];
+    let weights = &probabilities[..count];
+    let mut covariance = [[0.0; 3]; 3];
+    let mut diameter = [0.0; 3];
+    let mut length = 0.0;
+    for (index, (&point, &weight)) in points.iter().zip(weights).enumerate() {
+        for i in 0..3 {
+            for j in 0..3 {
+                covariance[i][j] += point[i] * point[j] * weight;
+            }
+        }
+        for &other in &points[index + 1..] {
+            let axis = subtract(point, other);
+            let squared = dot(axis, axis);
+            if squared > length {
+                length = squared;
+                diameter = axis;
+            }
+        }
+    }
+    let principal = principal_axis(covariance, 9, false);
+    let mut previous = [[0; 16]; 32];
+    let mut visited = 0;
+    let mut best = ([points[0], points[1]], f64::INFINITY);
+    // Both seeds share an order history. A reversed order describes the same cuts,
+    // but changing the tie order of equal projections can expose a new partition.
+    for mut axis in [principal, diameter] {
+        let mut last = None;
+        for _ in 0..16 {
+            let mut projections = [0.0; 16];
+            for (projection, &point) in projections.iter_mut().zip(points) {
+                *projection = dot(point, axis);
+            }
+            let mut order = std::array::from_fn(|i| i);
+            order[..count].sort_by(|&a, &b| projections[a].partial_cmp(&projections[b]).unwrap());
+            let repeated = |order: &[usize; 16]| {
+                previous[..visited].iter().any(|old| {
+                    let current = &order[..count];
+                    let old = &old[..count];
+                    current == old || current.iter().eq(old.iter().rev())
+                })
+            };
+            if repeated(&order) {
+                order[..count].sort_by(|&a, &b| {
+                    projections[a]
+                        .partial_cmp(&projections[b])
+                        .unwrap()
+                        .then(b.cmp(&a))
+                });
+                if last.is_none() || repeated(&order) {
+                    break;
+                }
+            }
+            previous[visited] = order;
+            visited += 1;
+            let (endpoints, projection, score) =
+                fit_centered_order(points, weights, &order[..count]);
+            axis = projection;
+            last = Some((endpoints, score));
+        }
+        if let Some((endpoints, score)) = last.filter(|&(_, score)| score <= best.1) {
+            best = (endpoints, score);
+        }
+    }
+    best.0
+        .map(|point| std::array::from_fn(|i| point[i] + mean[i]))
+}
+
+fn fit_centered_order(
+    points: &[Color],
+    weights: &[f64],
+    order: &[usize],
+) -> ([Color; 2], Color, f64) {
+    struct Partition {
+        axis: Color,
+        mean_level: f64,
+        energy: f64,
+        variance: f64,
+        last_level: f64,
+    }
+
+    let count = points.len();
+    let mut best = Partition {
+        axis: [0.0; 3],
+        mean_level: 0.0,
+        energy: 0.0,
+        variance: 1.0,
+        last_level: 0.0,
+    };
+    let mut tail = [Sum::default(); 17];
+    for i in (0..count).rev() {
+        let j = order[i];
+        let last = tail[i + 1];
+        tail[i] = Sum {
+            color: std::array::from_fn(|channel| {
+                last.color[channel] + points[j][channel] * weights[j]
+            }),
+            weight: last.weight + weights[j],
+        };
+    }
+    for first in (1..=count).rev() {
+        for second in (first..=count).rev() {
+            for third in (second..=count).rev() {
+                let mean_level = (tail[first].weight + tail[second].weight) + tail[third].weight;
+                // Each cut raises the level by one. The squared level increases by 1, 3, 5.
+                let variance = ((tail[first].weight + 3.0 * tail[second].weight)
+                    + 5.0 * tail[third].weight)
+                    - mean_level * mean_level;
+                let axis = std::array::from_fn(|i| {
+                    (tail[first].color[i] + tail[second].color[i]) + tail[third].color[i]
+                });
+                let energy = dot(axis, axis);
+                // EA compares the ratios by cross-multiplication and keeps the later tie.
+                if variance > 0.0 && energy * best.variance >= best.energy * variance {
+                    best = Partition {
+                        axis,
+                        mean_level,
+                        energy,
+                        variance,
+                        last_level: if third < count {
+                            3.0
+                        } else if second < count {
+                            2.0
+                        } else {
+                            1.0
+                        },
+                    };
+                }
+            }
+        }
+    }
+    let a = best
+        .axis
+        .map(|channel| (-best.mean_level * channel) / best.variance);
+    let b = best
+        .axis
+        .map(|channel| ((best.last_level - best.mean_level) * channel) / best.variance);
+    ([a, b], best.axis, -best.energy / best.variance)
+}
+
+#[cfg(test)]
+#[test]
+fn four_color_fit_keeps_the_later_partition_when_scores_tie() {
+    let points = [0.0, 1.0, 2.0, 3.0, 5.0, 6.0, 8.0, 11.0].map(|v| [v - 4.5, 0.0, 0.0]);
+    let (endpoints, _, _) = fit_centered_order(&points, &[0.125; 8], &[0, 1, 2, 3, 4, 5, 6, 7]);
+
+    assert_eq!(
+        endpoints,
+        [[-513.0 / 142.0, 0.0, 0.0], [855.0 / 142.0, 0.0, 0.0]]
+    );
+}
+
 fn quantize_fit(
     fit: Fit,
     points: &[Color],
@@ -692,6 +862,7 @@ fn quantize_fit(
             points,
             frequency,
             colors,
+            false,
         );
         if result.1 < best.1 {
             best = result;
@@ -726,8 +897,8 @@ pub(in crate::compile) fn quantize_terrain_pair(
 ) -> [u16; 2] {
     let points = colors.map(weighted);
     // The terrain search enumerates the second endpoint's code first.
-    let (candidate, _) = quantize([points[1], points[0]], &points, &counts, 4);
-    [candidate.endpoints[1], candidate.endpoints[0]].map(pack_endpoint)
+    let (candidate, _) = quantize(points, &points, &counts, 4, true);
+    candidate.endpoints.map(pack_endpoint)
 }
 
 pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
@@ -740,29 +911,47 @@ pub(in crate::compile) fn range_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
 
 fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
     let mut points = [[0.0; 3]; 16];
-    let mut samples = [[0.0; 3]; 16];
+    let samples = rgb.map(|pixel| pixel.map(|channel| channel * 255.0));
     let mut counts = [0.0; 16];
-    let mut members = [0; 16];
     let mut len = 0;
-    for (member, &rgb) in members.iter_mut().zip(rgb) {
+    for &rgb in rgb {
         let color = weighted(rgb);
         let index = points[..len].iter().position(|&point| point == color);
-        *member = index.unwrap_or(len);
+        counts[index.unwrap_or(len)] += 1.0;
         if index.is_none() {
             points[len] = color;
-            samples[len] = rgb.map(|channel| channel * 255.0);
             len += 1;
         }
-        counts[*member] += 1.0;
     }
     let points = &points[..len];
     let counts = &counts[..len];
     let range = fast(rgb, 4, RangeProjection::Terrain);
-    let fit = fit_colors(points, counts, 4);
-    let (mut search, _) = quantize(fit.endpoints, points, counts, 4);
-    let (search_error, selectors) = packed_terrain_score(search, &samples, counts);
-    if search_error <= packed_terrain_score(range, &samples, counts).0 + 1e-8 {
-        search.selectors = members.map(|member| selectors[member]);
+    let mut endpoints = if len == 2 {
+        fit_colors(points, counts, 4).endpoints
+    } else {
+        fit_centered_four_colors(points, counts)
+    };
+    if endpoints.iter().any(|point| {
+        point
+            .iter()
+            .zip(WEIGHTS)
+            .any(|(&value, high)| value < 0.0 || value > high)
+    }) {
+        endpoints = refine(
+            points,
+            counts,
+            4,
+            subtract(endpoints[1], endpoints[0]),
+            true,
+        )
+        .endpoints;
+    }
+    let (mut search, _) = quantize(endpoints, points, counts, 4, true);
+    // Compare the packed palettes in input order. Even equal color counts can
+    // produce different sums when the individual errors round differently.
+    let (search_error, selectors) = packed_terrain_score(search, &samples, &[1.0; 16]);
+    if search_error <= packed_terrain_score(range, &samples, &[1.0; 16]).0 {
+        search.selectors = selectors;
         search.pack(4, 4)
     } else {
         // The range fit keeps its projected selectors after the packed-palette comparison.
@@ -818,6 +1007,7 @@ fn quantize(
     points: &[Color],
     weights: &[f64],
     colors: usize,
+    second_endpoint_first: bool,
 ) -> (Candidate, f64) {
     let lower = endpoints.map(|point| {
         std::array::from_fn::<_, 3, _>(|i| {
@@ -837,8 +1027,9 @@ fn quantize(
     let pair = |a: f64, b: f64| a + b - (a - b).abs();
     for mask in 0..64 {
         let endpoints = std::array::from_fn(|endpoint| {
+            let low_bit = endpoint ^ usize::from(second_endpoint_first);
             std::array::from_fn(|i| {
-                (lower[endpoint][i] + ((mask >> (i * 2 + endpoint)) & 1)).min(MAX_CODE[i])
+                (lower[endpoint][i] + ((mask >> (i * 2 + low_bit)) & 1)).min(MAX_CODE[i])
             })
         });
         let candidate = Candidate::new(endpoints, colors);
