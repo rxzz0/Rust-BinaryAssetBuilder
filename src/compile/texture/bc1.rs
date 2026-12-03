@@ -769,7 +769,7 @@ fn fit_centered_colors(points: &[Color], weights: &[f64], colors: usize) -> [Col
                         .unwrap()
                         .then(b.cmp(&a))
                 });
-                if last.is_none() || repeated(&order) {
+                if repeated(&order) {
                     break;
                 }
             }
