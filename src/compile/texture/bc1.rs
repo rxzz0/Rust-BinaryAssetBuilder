@@ -64,6 +64,14 @@ impl Candidate {
             .map(|color| std::array::from_fn(|i| f64::from(color[i]) * WEIGHTS[i] / 255.0))
     }
 
+    fn assign_packed_selectors(&mut self, rgb: &[Color]) {
+        let mut samples = [[0.0; 3]; 16];
+        for (sample, &rgb) in samples.iter_mut().zip(rgb) {
+            *sample = rgb.map(|channel| channel * 255.0);
+        }
+        self.selectors = score_packed_palette(*self, &samples[..rgb.len()], &[1.0; 16]).1;
+    }
+
     fn pack(self, block_width: usize, block_height: usize) -> [u8; 8] {
         self.pack_with_mask(block_width, block_height, None)
     }
@@ -373,6 +381,11 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
         };
         if error(quick) < error(best) {
             best = quick;
+            if mode == Mode::Dxt1ThreeColor && best.colors == 3 {
+                // EA assigns the range fit's selectors after unpacking its RGB565 endpoints.
+                best.assign_packed_selectors(rgb);
+                return best;
+            }
         }
         if mode == Mode::Dxt1ThreeColor && best.colors == 3 {
             // The three-color DXT1 path can select the transparent black entry.
@@ -406,11 +419,7 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     if explicit_alpha && search_won && count > 1 {
         // The fit evaluates rounded palette entries. EA assigns the final selectors
         // against the packed palette, also on partial blocks in the smaller mips.
-        let mut samples = [[0.0; 3]; 16];
-        for (sample, &rgb) in samples.iter_mut().zip(rgb) {
-            *sample = rgb.map(|channel| channel * 255.0);
-        }
-        best.selectors = packed_terrain_score(best, &samples[..rgb.len()], &[1.0; 16]).1;
+        best.assign_packed_selectors(rgb);
     }
     best
 }
@@ -961,8 +970,8 @@ fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
     let (mut search, _) = quantize(endpoints, points, counts, 4, Quantization::FourColor);
     // Compare the packed palettes in input order. Even equal color counts can
     // produce different sums when the individual errors round differently.
-    let (search_error, selectors) = packed_terrain_score(search, &samples, &[1.0; 16]);
-    if search_error <= packed_terrain_score(range, &samples, &[1.0; 16]).0 {
+    let (search_error, selectors) = score_packed_palette(search, &samples, &[1.0; 16]);
+    if search_error <= score_packed_palette(range, &samples, &[1.0; 16]).0 {
         search.selectors = selectors;
         search.pack(4, 4)
     } else {
@@ -982,8 +991,8 @@ pub(in crate::compile) fn fit_solid_terrain_rgb([b, g, r]: Color) -> [u8; 8] {
     } else {
         solid(rgb, 4, true, GRID.get_or_init(|| build_solid_grid(true)))
     };
-    let (search_error, selectors) = packed_terrain_score(search, &sample, &[1.0]);
-    if search_error <= packed_terrain_score(range, &sample, &[1.0]).0 + 1e-8 {
+    let (search_error, selectors) = score_packed_palette(search, &sample, &[1.0]);
+    if search_error <= score_packed_palette(range, &sample, &[1.0]).0 + 1e-8 {
         search.selectors.fill(selectors[0]);
         search.pack(4, 4)
     } else {
@@ -991,7 +1000,7 @@ pub(in crate::compile) fn fit_solid_terrain_rgb([b, g, r]: Color) -> [u8; 8] {
     }
 }
 
-fn packed_terrain_score(
+fn score_packed_palette(
     candidate: Candidate,
     samples: &[Color],
     counts: &[f64],

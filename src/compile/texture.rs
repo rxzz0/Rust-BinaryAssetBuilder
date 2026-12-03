@@ -665,6 +665,42 @@ mod tests {
     }
 
     #[test]
+    fn dxt1_three_color_range_selects_from_packed_endpoints() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        for [r, g, b] in [
+            [0, 5, 24],
+            [0, 5, 24],
+            [0, 0, 148],
+            [70, 203, 170],
+            [232, 255, 37],
+            [0, 255, 229],
+            [35, 179, 0],
+            [0, 4, 155],
+            [0, 0, 255],
+            [0, 255, 255],
+            [194, 255, 0],
+            [35, 179, 0],
+            [198, 242, 0],
+            [198, 242, 0],
+            [232, 255, 37],
+            [64, 255, 0],
+        ] {
+            tga.extend([b, g, r, 255]);
+        }
+
+        let dds = compile_tga(&tga, false, "DXT1", true).unwrap();
+        assert_eq!(
+            &dds[128..],
+            &[0xee, 0x00, 0xe7, 0x87, 0x7f, 0xe5, 0x94, 0x55]
+        );
+    }
+
+    #[test]
     fn dds_checks_cube_faces_and_volume_mip_slices() {
         for (caps, depth, levels, blocks) in [
             (0xfe00, 0, 2, 30),       // Six faces with 8x8 and 4x4 levels.
