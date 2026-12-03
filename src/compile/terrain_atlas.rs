@@ -281,9 +281,13 @@ fn encode_terrain_bc3(
             bc3_fit::write_two_color_rgb(colors, [colors[0], second], &mut block);
         }
     } else if colors[0] != [0.0; 3] {
-        block[8..].copy_from_slice(&crate::compile::texture::bc1::fit_solid_terrain_rgb(
-            normalized[0],
-        ));
+        // The floating-point filter can distinguish colors with equal exact sums.
+        let rgb = if normalized[1..].iter().all(|&color| color == normalized[0]) {
+            crate::compile::texture::bc1::fit_solid_terrain_rgb(normalized[0])
+        } else {
+            crate::compile::texture::bc1::fit_terrain_rgb(normalized)
+        };
+        block[8..].copy_from_slice(&rgb);
     }
     block
 }
@@ -743,6 +747,21 @@ mod tests {
             assert_eq!(block[..8], encode_bc3(&pixels)[..8]);
             assert_eq!(&block[8..], &expected);
         }
+    }
+
+    #[test]
+    fn terrain_bc3_preserves_filter_rounding_on_a_gray_tile_edge() {
+        let filtered_bits = [[0x3f00_8081, 0x3f00_8084], [0x3f00_8083, 0x3f00_8085]];
+        let normalized = std::array::from_fn(|index| {
+            let row = usize::from(index >= 4);
+            let column = usize::from(index % 4 != 0);
+            [f64::from(f32::from_bits(filtered_bits[row][column])); 3]
+        });
+        let block = encode_terrain_bc3(&[[128; 4]; 16], &[[128.0; 3]; 16], &normalized);
+        assert_eq!(
+            &block[8..],
+            &[0x10, 0x84, 0xef, 0x7b, 0xaa, 0xaa, 0xaa, 0xaa]
+        );
     }
 
     #[test]
