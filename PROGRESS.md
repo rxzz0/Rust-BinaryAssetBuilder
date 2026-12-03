@@ -2,6 +2,8 @@
 
 ## Open work
 
+- **AptUI assets in static streams.** The Upheaval 2.0 tester confirmed that EA builds the same mod that Rust rejects in Step 6. The main stream includes `MenuGUI/eg_m_mainMenu3D.xml`, which declares `AptAptData`. Reuse the native AptUI encoders in the static asset dispatcher for the four Apt payload types and verify all four linked stream files against EA with a small synthetic mod. The existing AptUI build path also needs a regression comparison.
+
 - **Map build performance.** Map builds take a long time. Profile the map build stages in a later pass.
 
 - **BIG packing performance.** The SDK's `MakeBig.exe` is slow. Build a faster standalone `make-big.exe` using the existing Rust packer, benchmark it against EA's tool, and verify byte-identical archives for the SDK build paths.
@@ -29,6 +31,8 @@
 - **SDK tool parity.** Native XInclude covers the verified XPath 1.0, `element()`, `xpath1()`, namespace and ordered fallback cases. Its portable text decoder handles UTF-8, UTF-16, UTF-32, ASCII, Latin-1 and Windows-1252. Windows builds also handle the verified Central European, Cyrillic, Turkish, Hebrew, Arabic, Baltic, Vietnamese, Japanese, Chinese and Korean labels. Some malformed multibyte sequences decode differently from .NET. The probes and decoding comparison are in `target/sdk-parity-651`. Rust matches the tested RA3 draw verifier checks. EA rejects invalid optional fields such as `ConditionsYes="NONE"` and a command reference containing a replacement character, both standalone and inherited. Rust currently warns and drops invalid optional values. Resident mode, the EA plugin and metrics interfaces, and W3XViewer have no Rust equivalent.
 
 ## Checkpoints
+
+- Checkpoint 669 — Confirmed a tester-reported static dispatch gap for `AptAptData`. The same Upheaval 2.0 build succeeds using the original EA compiler. Recorded the native static-stream fix and EA comparison as the next task. Five-hour usage was 97% used at the check.
 
 - Checkpoint 668 — Tested the shared centered fit on the 42 Surge DXT1 textures that use EA's four-color mode. The same-version control matches 675,035 of 688,128 blocks. The trial fixes 12,990 blocks and regresses three, leaving 106 differences. The installed release remains at checkpoint 667. Stopped at 5% remaining in the five-hour window and 85% remaining in the weekly window.
 
