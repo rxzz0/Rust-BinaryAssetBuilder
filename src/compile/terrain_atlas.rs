@@ -278,7 +278,7 @@ fn encode_terrain_bc3(
         {
             block[8..].copy_from_slice(&crate::compile::texture::bc1::fit_terrain_rgb(normalized));
         } else {
-            bc3_fit::write_two_color_rgb(colors, [colors[0], second], &mut block);
+            bc3_fit::write_two_color_rgb(colors, [colors[0], second], normalized, &mut block);
         }
     } else if colors[0] != [0.0; 3] {
         // The floating-point filter can distinguish colors with equal exact sums.

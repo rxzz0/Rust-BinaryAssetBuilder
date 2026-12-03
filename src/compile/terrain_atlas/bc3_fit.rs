@@ -1,8 +1,6 @@
 use super::expand565;
-use crate::compile::texture::bc1::quantize_terrain_pair;
+use crate::compile::texture::bc1::{quantize_terrain_pair, range_terrain_rgb};
 
-const MAX_CODES: [u16; 3] = [31, 63, 31];
-const SHIFTS: [u16; 3] = [0, 5, 11];
 const LEGACY_WEIGHTS: [f32; 3] = [0.082, 0.6094, 0.3086];
 
 #[derive(Clone, Copy)]
@@ -15,15 +13,18 @@ struct RgbFit {
 pub(super) fn write_two_color_rgb(
     colors: &[[f64; 3]; 16],
     pair: [[f64; 3]; 2],
+    normalized: &[[f64; 3]; 16],
     block: &mut [u8; 16],
 ) {
-    let fit = fit_two_colors(colors, pair);
-    block[8..10].copy_from_slice(&fit.endpoints[0].to_le_bytes());
-    block[10..12].copy_from_slice(&fit.endpoints[1].to_le_bytes());
-    block[12..].copy_from_slice(&fit.indices.to_le_bytes());
+    let fit = fit_two_colors(colors, pair, normalized);
+    block[8..].copy_from_slice(&fit);
 }
 
-fn fit_two_colors(colors: &[[f64; 3]; 16], pair: [[f64; 3]; 2]) -> RgbFit {
+fn fit_two_colors(
+    colors: &[[f64; 3]; 16],
+    pair: [[f64; 3]; 2],
+    normalized: &[[f64; 3]; 16],
+) -> [u8; 8] {
     let pattern = colors.map(|sample| usize::from(sample != pair[0]));
     let second_count = pattern.iter().sum::<usize>() as f64;
     let counts = [16.0 - second_count, second_count];
@@ -72,28 +73,6 @@ fn fit_two_colors(colors: &[[f64; 3]; 16], pair: [[f64; 3]; 2]) -> RgbFit {
         }
     };
 
-    // The projected extremes are the two input colors. When their nearest
-    // codes coincide on a channel, the range fit uses the outer codes.
-    let axis: [f64; 3] = std::array::from_fn(|i| (samples[0][i] - samples[1][i]) * weights[i]);
-    let major = [2, 1, 0]
-        .into_iter()
-        .reduce(|a, b| if axis[b].abs() > axis[a].abs() { b } else { a })
-        .unwrap();
-    let mut range = [0; 2];
-    for (i, (&shift, &max)) in SHIFTS.iter().zip(&MAX_CODES).enumerate() {
-        let scaled = samples.map(|sample| sample[i] * f64::from(max) / 255.0);
-        let mut codes = scaled.map(f64::round_ties_even);
-        if codes[0] == codes[1] {
-            let upper = usize::from(axis[major] < 0.0);
-            codes[upper] = scaled[upper].ceil();
-            codes[1 - upper] = scaled[1 - upper].floor();
-        }
-        for endpoint in 0..2 {
-            range[endpoint] |= (codes[endpoint] as u16) << shift;
-        }
-    }
-    range.sort_unstable_by(|a, b| b.cmp(a));
-
     let [mut a, mut b] = quantize_terrain_pair(
         samples.map(|[b, g, r]| [r / 255.0, g / 255.0, b / 255.0]),
         counts,
@@ -104,22 +83,21 @@ fn fit_two_colors(colors: &[[f64; 3]; 16], pair: [[f64; 3]; 2]) -> RgbFit {
         order.reverse();
     }
     let search = write([a, b], select(fit(rgb_palette([a, b])), order));
-    let range_error = write(range, select(fit(rgb_palette(range)), [0, 2, 3, 1])).error;
-    if search.error <= range_error {
-        return search;
-    }
-    let [a, b] = range.map(|endpoint| {
-        std::array::from_fn::<_, 3, _>(|i| {
-            f64::from((endpoint >> SHIFTS[i]) & MAX_CODES[i]) * 255.0 / f64::from(MAX_CODES[i])
-        })
-    });
-    let palette = [
-        a,
-        b,
-        std::array::from_fn(|i| (2.0 * a[i] + b[i]) / 3.0),
-        std::array::from_fn(|i| (a[i] + 2.0 * b[i]) / 3.0),
+    let range = range_terrain_rgb(normalized);
+    let endpoints = [
+        u16::from_le_bytes([range[0], range[1]]),
+        u16::from_le_bytes([range[2], range[3]]),
     ];
-    write(range, select(fit(palette), [0, 2, 3, 1]))
+    let range_error = write(endpoints, select(fit(rgb_palette(endpoints)), [0, 2, 3, 1])).error;
+    if search.error <= range_error {
+        let mut bytes = [0; 8];
+        bytes[..2].copy_from_slice(&search.endpoints[0].to_le_bytes());
+        bytes[2..4].copy_from_slice(&search.endpoints[1].to_le_bytes());
+        bytes[4..].copy_from_slice(&search.indices.to_le_bytes());
+        bytes
+    } else {
+        range
+    }
 }
 
 fn rgb_palette(endpoints: [u16; 2]) -> [[f64; 3]; 4] {
@@ -150,11 +128,25 @@ mod tests {
         write_two_color_rgb(
             &colors,
             [[193.0, 13.0, 73.0], [204.0, 8.0, 68.0]],
+            &colors.map(|color| color.map(|channel| f64::from(channel as f32 / 255.0))),
             &mut block,
         );
         assert_eq!(
             &block[8..],
             &[0x97, 0x48, 0x59, 0x40, 0x9a, 0x9a, 0xa5, 0x65]
+        );
+    }
+
+    #[test]
+    fn two_color_mip_uses_projected_range_at_an_rgb565_midpoint() {
+        let pair = [[49.0, 86.0, 117.0], [64.5, 98.5, 127.5]];
+        let colors = std::array::from_fn(|i| pair[usize::from(i >= 12)]);
+        let normalized = colors.map(|color| color.map(|channel| f64::from(channel as f32 / 255.0)));
+        let mut block = [0; 16];
+        write_two_color_rgb(&colors, pair, &normalized, &mut block);
+        assert_eq!(
+            &block[8..],
+            &[0x08, 0x7b, 0xa6, 0x72, 0x55, 0x55, 0x55, 0x00]
         );
     }
 }

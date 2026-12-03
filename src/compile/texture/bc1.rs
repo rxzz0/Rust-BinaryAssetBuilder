@@ -734,6 +734,10 @@ pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
     fit_four_color_block(&bgr.map(|[b, g, r]| [r, g, b]))
 }
 
+pub(in crate::compile) fn range_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
+    fast(&bgr.map(|[b, g, r]| [r, g, b]), 4, RangeProjection::Terrain).pack(4, 4)
+}
+
 fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
     let mut points = [[0.0; 3]; 16];
     let mut samples = [[0.0; 3]; 16];
