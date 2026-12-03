@@ -6,3 +6,4 @@ license = "MIT"
 
 [dependencies]
 roxmltree = "0.21.2"
+xpath-eval = "0.4.0"

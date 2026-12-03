@@ -2330,6 +2330,19 @@ fn write_xml(node: Node<'_, '_>, root: bool, xml: &mut String) {
                 xml.push_str(child.text().unwrap());
                 xml.push_str("-->");
             }
+            roxmltree::NodeType::PI
+                if node.first_child() != Some(child)
+                    || !xinclude::has_included_script_marker(node) =>
+            {
+                let instruction = child.pi().expect("parsed processing instruction");
+                xml.push_str("<?");
+                xml.push_str(instruction.target);
+                if let Some(value) = instruction.value {
+                    xml.push(' ');
+                    xml.push_str(value);
+                }
+                xml.push_str("?>");
+            }
             _ => {}
         }
     }

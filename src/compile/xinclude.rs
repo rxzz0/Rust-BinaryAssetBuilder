@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod xpath;
+
 const XI_NS: &str = "http://www.w3.org/2001/XInclude";
 // Carry inclusion provenance through reparsing without changing the asset hash.
 const INCLUDED_SCRIPT: &str = "bab-included-script";
@@ -173,13 +175,7 @@ impl Compiler<'_> {
                     })?;
                     let text = encoding.decode(&read_with_context(&target, fs::read)?);
                     let mut fragment = String::new();
-                    // Parsed text retains literal carriage returns from the included resource.
-                    for (index, line) in text.split('\r').enumerate() {
-                        if index != 0 {
-                            fragment.push_str("&#xD;");
-                        }
-                        escape_xml(line, false, &mut fragment);
-                    }
+                    write_included_text(&text, &mut fragment);
                     Ok(fragment)
                 } else {
                     self.xml_fragment(path, &target, href, include, chain)
@@ -254,20 +250,40 @@ impl Compiler<'_> {
         };
         let mut expanded = String::new();
         if let Some(pointer) = include.attribute("xpointer") {
-            let selected = select_elements(pointer, root)
-                .ok_or_else(|| invalid(including, format!("unsupported XPointer {pointer:?}")))?;
+            let selected = select_nodes(pointer, document.root()).unwrap_or_default();
             if selected.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     format!(
-                        "{} (XPointer {pointer:?} selected no elements in {})",
+                        "{} (XPointer {pointer:?} selected no nodes in {})",
                         including.display(),
                         path.display()
                     ),
                 ));
             }
-            for child in selected {
-                write_fragment(child, include, Some(&base), &mut expanded);
+            for selection in selected {
+                let xpath::Selection::Xml(node) = selection else {
+                    return Err(invalid(
+                        including,
+                        "XPointer selected an attribute or namespace",
+                    ));
+                };
+                match node.node_type() {
+                    roxmltree::NodeType::Root => {
+                        for child in node.children() {
+                            expanded.push_str(&xml[child.range()]);
+                        }
+                    }
+                    roxmltree::NodeType::Element => {
+                        write_fragment(node, include, Some(&base), &mut expanded);
+                    }
+                    roxmltree::NodeType::Text => {
+                        write_included_text(&included_text(node), &mut expanded);
+                    }
+                    roxmltree::NodeType::PI | roxmltree::NodeType::Comment => {
+                        expanded.push_str(&xml[node.range()]);
+                    }
+                }
             }
         } else {
             write_fragment(root, include, Some(&base), &mut expanded);
@@ -276,90 +292,140 @@ impl Compiler<'_> {
     }
 }
 
-fn select_elements<'a, 'input>(
-    mut pointer: &str,
-    root: Node<'a, 'input>,
-) -> Option<Vec<Node<'a, 'input>>> {
-    pointer = pointer.trim();
+enum PointerPart<'a> {
+    Namespace(String, String),
+    Element(Vec<usize>),
+    XPath(Cow<'a, str>),
+}
+
+fn select_nodes<'a, 'input>(
+    pointer: &str,
+    document: Node<'a, 'input>,
+) -> Option<Vec<xpath::Selection<'a, 'input>>> {
+    let parts = parse_pointer(pointer)?;
     let mut bindings = Vec::new();
-    while let Some(declaration) = pointer.strip_prefix("xmlns(") {
-        let (declaration, rest) = declaration.split_once(')')?;
-        let (prefix, uri) = declaration.split_once('=')?;
-        bindings.push((prefix.trim(), uri.trim()));
-        pointer = rest.trim_start();
-    }
-    let mut parts = pointer
-        .strip_prefix("xpointer(/")?
-        .strip_suffix(')')?
-        .split('/');
-    let first = PointerStep::parse(parts.next()?, &bindings)?;
-    let mut selected = Vec::new();
-    if first.matches(root) && matches!(first.index, None | Some(1)) {
-        selected.push(root);
-    }
     for part in parts {
-        let step = PointerStep::parse(part, &bindings)?;
-        let mut next = Vec::new();
-        for parent in selected {
-            let mut children = parent.children().filter(|child| step.matches(*child));
-            if let Some(index) = step.index {
-                next.extend(index.checked_sub(1).and_then(|i| children.nth(i)));
-            } else {
-                next.extend(children);
+        let selected = match part {
+            PointerPart::Namespace(prefix, uri) => {
+                bindings.push((prefix, uri));
+                continue;
             }
+            PointerPart::Element(indices) => indices
+                .into_iter()
+                .try_fold(document, |parent, index| {
+                    parent.children().filter(Node::is_element).nth(index)
+                })
+                .map(xpath::Selection::Xml)
+                .into_iter()
+                .collect(),
+            PointerPart::XPath(expression) => xpath::evaluate(&expression, document, &bindings),
+        };
+        if !selected.is_empty() {
+            return Some(selected);
         }
-        selected = next;
     }
-    Some(selected)
+    Some(Vec::new())
 }
 
-struct PointerStep<'a> {
-    name: &'a str,
-    namespace: Option<&'a str>,
-    index: Option<usize>,
+fn parse_pointer(mut pointer: &str) -> Option<Vec<PointerPart<'_>>> {
+    let mut parts = Vec::new();
+    while !pointer.is_empty() {
+        let (scheme, tail) = pointer.split_once('(')?;
+        if !scheme.split(':').all(is_pointer_name) || scheme.matches(':').count() > 1 {
+            return None;
+        }
+        let (data, rest) = pointer_scheme_data(tail)?;
+        match scheme {
+            "xmlns" => {
+                if let Some((prefix, uri)) = data.split_once('=') {
+                    let prefix = prefix.trim_end_matches(is_pointer_space);
+                    let uri = uri.trim_start_matches(is_pointer_space);
+                    if !is_pointer_name(prefix)
+                        || prefix == "xmlns"
+                        || (prefix == "xml" && uri != XML_NS)
+                    {
+                        return None;
+                    }
+                    parts.push(PointerPart::Namespace(prefix.to_owned(), uri.to_owned()));
+                }
+            }
+            "element" if !data.is_empty() => {
+                let (identifier, indices) = data.split_once('/').unwrap_or((&data, ""));
+                if !identifier.is_empty() && !is_pointer_name(identifier) {
+                    return None;
+                }
+                let indices = if data.contains('/') {
+                    indices
+                        .split('/')
+                        .map(|index| {
+                            if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit())
+                            {
+                                return None;
+                            }
+                            usize::try_from(index.parse::<i32>().ok()?.checked_sub(1)?).ok()
+                        })
+                        .collect::<Option<Vec<_>>>()?
+                } else {
+                    Vec::new()
+                };
+                // EA's document reader does not treat ordinary id or xml:id attributes as XML IDs.
+                if identifier.is_empty() {
+                    parts.push(PointerPart::Element(indices));
+                }
+            }
+            "xpointer" | "xpath1" => parts.push(PointerPart::XPath(data)),
+            _ => {}
+        }
+        pointer = rest.trim_start_matches(is_pointer_space);
+    }
+    Some(parts)
 }
 
-impl<'a> PointerStep<'a> {
-    fn parse(step: &'a str, bindings: &[(&str, &'a str)]) -> Option<Self> {
-        let step = step.trim();
-        let step = step.strip_prefix("child::").unwrap_or(step);
-        let (name, index) = match step.split_once('[') {
-            Some((name, index)) => (
-                name.trim_end(),
-                Some(index.strip_suffix(']')?.trim().parse().ok()?),
-            ),
-            None => (step, None),
-        };
-        let (name, namespace) = if let Some((prefix, name)) = name.split_once(':') {
-            let (_, uri) = bindings.iter().rev().find(|(bound, _)| *bound == prefix)?;
-            (name, Some(*uri))
-        } else {
-            (name, None)
-        };
-        if name != "*" {
-            let mut characters = name.chars();
-            let first = characters.next()?;
-            if (first != '_' && !first.is_alphabetic())
-                || characters.any(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
-            {
-                return None;
-            }
-        }
-        Some(Self {
-            name,
-            namespace,
-            index,
-        })
-    }
+fn is_pointer_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first == '_' || first.is_alphabetic())
+        && characters.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
 
-    fn matches(&self, node: Node<'_, '_>) -> bool {
-        node.is_element()
-            && if self.name == "*" {
-                self.namespace.is_none() || node.tag_name().namespace() == self.namespace
-            } else {
-                node.tag_name().name() == self.name && node.tag_name().namespace() == self.namespace
+fn is_pointer_space(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\r' | '\n')
+}
+
+fn pointer_scheme_data(tail: &str) -> Option<(Cow<'_, str>, &str)> {
+    let mut depth = 1;
+    let mut escapes = tail.char_indices();
+    let mut copied = 0;
+    let mut data = String::new();
+    while let Some((index, character)) = escapes.next() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let value = if copied == 0 {
+                        Cow::Borrowed(&tail[..index])
+                    } else {
+                        data.push_str(&tail[copied..index]);
+                        Cow::Owned(data)
+                    };
+                    return Some((value, &tail[index + 1..]));
+                }
             }
+            '^' => {
+                let (next, character) = escapes.next()?;
+                if !matches!(character, '(' | ')' | '^') {
+                    return None;
+                }
+                data.push_str(&tail[copied..index]);
+                data.push(character);
+                copied = next + 1;
+            }
+            _ => {}
+        }
     }
+    None
 }
 
 fn write_fragment(
@@ -475,41 +541,57 @@ pub(super) fn has_included_script_marker(script: Node<'_, '_>) -> bool {
 pub(super) fn script_text<'a>(node: Node<'a, '_>) -> impl Iterator<Item = Cow<'a, str>> {
     let included = has_included_script_marker(node);
     node.children().filter(Node::is_text).map(move |child| {
-        if !included {
-            return Cow::Borrowed(child.text().expect("XML text node"));
+        if included {
+            included_text(child)
+        } else {
+            Cow::Borrowed(child.text().expect("XML text node"))
         }
-        // EA's XInclude reader keeps physical CRs in the script value.
-        // Preserve the original text and CDATA in the XML used for hashing.
-        let input = node.document().input_text();
-        let end = child.next_sibling().map_or_else(
-            || node.range().start + input[node.range()].rfind("</").unwrap(),
-            |next| next.range().start,
-        );
-        let source = &input[child.range().start..end];
-        if !source.contains('\r') {
-            return Cow::Borrowed(child.text().expect("XML text node"));
-        }
-        let mut escaped = String::from("<text>");
-        let mut rest = source;
-        while let Some((text, cdata)) = rest.split_once("<![CDATA[") {
-            escaped.push_str(&text.replace('\r', "&#13;"));
-            let (content, after) = cdata.split_once("]]>").expect("parsed XML CDATA");
-            escaped.push_str("<![CDATA[");
-            escaped.push_str(&content.replace('\r', "]]>&#13;<![CDATA["));
-            escaped.push_str("]]>");
-            rest = after;
-        }
-        escaped.push_str(&rest.replace('\r', "&#13;"));
-        escaped.push_str("</text>");
-        let document = Document::parse(&escaped).expect("script text from parsed XML");
-        Cow::Owned(
-            document
-                .root_element()
-                .text()
-                .unwrap_or_default()
-                .to_owned(),
-        )
     })
+}
+
+fn write_included_text(text: &str, output: &mut String) {
+    // Keep literal carriage returns when the expanded XML is parsed again.
+    for (index, line) in text.split('\r').enumerate() {
+        if index != 0 {
+            output.push_str("&#xD;");
+        }
+        escape_xml(line, false, output);
+    }
+}
+
+fn included_text<'a>(node: Node<'a, '_>) -> Cow<'a, str> {
+    let input = node.document().input_text();
+    let parent = node
+        .parent_element()
+        .expect("XML text has an element parent");
+    let end = node.next_sibling().map_or_else(
+        || parent.range().start + input[parent.range()].rfind("</").unwrap(),
+        |next| next.range().start,
+    );
+    let source = &input[node.range().start..end];
+    if !source.contains('\r') {
+        return Cow::Borrowed(node.text().expect("XML text node"));
+    }
+    let mut escaped = String::from("<text>");
+    let mut rest = source;
+    while let Some((text, cdata)) = rest.split_once("<![CDATA[") {
+        escaped.push_str(&text.replace('\r', "&#13;"));
+        let (content, after) = cdata.split_once("]]>").expect("parsed XML CDATA");
+        escaped.push_str("<![CDATA[");
+        escaped.push_str(&content.replace('\r', "]]>&#13;<![CDATA["));
+        escaped.push_str("]]>");
+        rest = after;
+    }
+    escaped.push_str(&rest.replace('\r', "&#13;"));
+    escaped.push_str("</text>");
+    let document = Document::parse(&escaped).expect("text from parsed XML");
+    Cow::Owned(
+        document
+            .root_element()
+            .text()
+            .unwrap_or_default()
+            .to_owned(),
+    )
 }
 
 fn relative_xml_path(directory: &Path, file: &Path) -> String {
@@ -525,4 +607,50 @@ fn relative_xml_path(directory: &Path, file: &Path) -> String {
     }
     result.extend(file);
     result.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xpointer_tries_valid_parts_in_order() {
+        let document = Document::parse(
+            r#"<Fragment xmlns="uri:ea.com:eala:asset">
+                <!-- element child indices skip this comment -->
+                <Video id="first"/>
+                <Group><Video id="nested" xml:id="explicit"/></Group>
+                <Video id="last"/>
+            </Fragment>"#,
+        )
+        .unwrap();
+        let cases: &[(&str, &[&str])] = &[
+            ("element(/01/02/1)", &["nested"]),
+            ("element(/1/0) element(/1/1)", &[]),
+            ("element(/1/1) bad(", &[]),
+            ("other(a^(b^)) element(/1/4) element(/1/1)", &["first"]),
+            ("other(a^+b) element(/1/1)", &[]),
+            ("xpointer(id('explicit')) element(/1/1)", &["first"]),
+            ("xpointer(//*[@id='first'] | //missing:Video)", &[]),
+            (
+                "xpath1(//*[@id='last'] | //*[@id='first'])",
+                &["first", "last"],
+            ),
+            (
+                "xmlns(n=uri:ea.com:eala:asset) xpointer((//n:Video)[last()])",
+                &["last"],
+            ),
+        ];
+        for &(pointer, expected) in cases {
+            let selected: Vec<_> = select_nodes(pointer, document.root())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|node| match node {
+                    xpath::Selection::Xml(node) => node.attribute("id").unwrap(),
+                    _ => panic!("expected an element"),
+                })
+                .collect();
+            assert_eq!(selected, expected, "{pointer}");
+        }
+    }
 }

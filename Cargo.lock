@@ -7,6 +7,7 @@ name = "binary-asset-builder"
 version = "0.1.0"
 dependencies = [
  "roxmltree",
+ "xpath-eval",
 ]
 
 [[package]]
@@ -23,3 +24,9 @@ checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "xpath-eval"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0e07c58bce5115b6c27a0d0096fe2d3ee728eca604d33626d06c8654d05173e"
