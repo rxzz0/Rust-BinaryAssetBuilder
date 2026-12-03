@@ -862,7 +862,7 @@ fn quantize_fit(
             points,
             frequency,
             colors,
-            false,
+            Quantization::Cluster,
         );
         if result.1 < best.1 {
             best = result;
@@ -897,7 +897,7 @@ pub(in crate::compile) fn quantize_terrain_pair(
 ) -> [u16; 2] {
     let points = colors.map(weighted);
     // The terrain search enumerates the second endpoint's code first.
-    let (candidate, _) = quantize(points, &points, &counts, 4, true);
+    let (candidate, _) = quantize(points, &points, &counts, 4, Quantization::FourColor);
     candidate.endpoints.map(pack_endpoint)
 }
 
@@ -946,7 +946,7 @@ fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
         )
         .endpoints;
     }
-    let (mut search, _) = quantize(endpoints, points, counts, 4, true);
+    let (mut search, _) = quantize(endpoints, points, counts, 4, Quantization::FourColor);
     // Compare the packed palettes in input order. Even equal color counts can
     // produce different sums when the individual errors round differently.
     let (search_error, selectors) = packed_terrain_score(search, &samples, &[1.0; 16]);
@@ -1002,13 +1002,20 @@ fn packed_terrain_score(
     (error, selectors)
 }
 
+#[derive(Clone, Copy)]
+enum Quantization {
+    Cluster,
+    FourColor,
+}
+
 fn quantize(
     endpoints: [Color; 2],
     points: &[Color],
     weights: &[f64],
     colors: usize,
-    second_endpoint_first: bool,
+    quantization: Quantization,
 ) -> (Candidate, f64) {
+    let four_color = matches!(quantization, Quantization::FourColor);
     let lower = endpoints.map(|point| {
         std::array::from_fn::<_, 3, _>(|i| {
             // Unweight before scaling so saturated endpoints reach byte 255 exactly.
@@ -1027,7 +1034,7 @@ fn quantize(
     let pair = |a: f64, b: f64| a + b - (a - b).abs();
     for mask in 0..64 {
         let endpoints = std::array::from_fn(|endpoint| {
-            let low_bit = endpoint ^ usize::from(second_endpoint_first);
+            let low_bit = endpoint ^ usize::from(four_color);
             std::array::from_fn(|i| {
                 (lower[endpoint][i] + ((mask >> (i * 2 + low_bit)) & 1)).min(MAX_CODE[i])
             })
@@ -1039,7 +1046,15 @@ fn quantize(
             let frequency = weight * probability;
             let error = palette.map(|entry| {
                 let d = subtract(point, entry);
-                d[0] * d[0] * frequency + d[1] * d[1] * frequency + d[2] * d[2] * frequency
+                if four_color {
+                    // The four-color search weights the channel delta before the
+                    // second multiplication. The rounding affects ties between endpoints.
+                    (d[0] * frequency) * d[0]
+                        + (d[1] * frequency) * d[1]
+                        + (d[2] * frequency) * d[2]
+                } else {
+                    d[0] * d[0] * frequency + d[1] * d[1] * frequency + d[2] * d[2] * frequency
+                }
             });
             // This form of the minimum preserves rounding on nearly black blocks.
             let first = pair(error[0], error[1]);
