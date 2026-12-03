@@ -1,10 +1,9 @@
 use super::binary::BinaryData;
 use super::{declaration_id, encode_words, validate_attributes};
 use crate::compile::{
-    CompiledAsset, Compiler, CustomData, has_content, hash_source_file, hash_source_file_with,
-    hash_xml, invalid, memory_stream_hash, required,
+    CompiledAsset, Compiler, CustomData, has_content, hash_source_file, hash_xml, invalid,
+    memory_stream_hash, required,
 };
-use crate::hash::fast_hash_with_signed_tail;
 use roxmltree::Node;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -174,7 +173,7 @@ impl AudioFileInput {
             xml_hash,
         } = self;
         let mut bytes = Vec::new();
-        let file_hash = hash_source_file_with(&file, &mut bytes, fast_hash_with_signed_tail)?;
+        let file_hash = hash_source_file(&file, &mut bytes)?;
         let mut wave = Wave::parse(&bytes, &file)?;
         let resampled;
         if let Some(rate) = sample_rate {

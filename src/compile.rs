@@ -1,6 +1,6 @@
 //! Compiles supported Red Alert 3 PC XML streams.
 
-use crate::hash::{fast_hash, fast_hash_with_seed};
+use crate::hash::{fast_hash, fast_hash_with_seed, fast_hash_with_signed_tail};
 use crate::linked_stream::LinkedFiles;
 use crate::manifest::{
     AssetEntry, AssetId, AssetReferences, ByteOrder, ChunkSizes, Manifest, ReferencedManifest,
@@ -2094,21 +2094,17 @@ fn hash_asset(
     let xml_hash = hash_xml(node, processing_hash, path)?;
     let length =
         u32::try_from(bytes.len()).map_err(|_| invalid(path, "source file is too large"))?;
-    let file_hash = bytes
-        .chunks(FILE_HASH_BLOCK)
-        .fold(length, fast_hash_with_seed);
+    let file_hash = hash_source_bytes(bytes, length);
     Ok(xml_hash ^ memory_stream_hash(file_hash.to_le_bytes().to_vec()))
 }
 
-pub(crate) fn hash_source_file(path: &Path, copy: impl Write) -> io::Result<u32> {
-    hash_source_file_with(path, copy, fast_hash_with_seed)
+fn hash_source_bytes(bytes: &[u8], length: u32) -> u32 {
+    bytes
+        .chunks(FILE_HASH_BLOCK)
+        .fold(length, fast_hash_with_signed_tail)
 }
 
-fn hash_source_file_with(
-    path: &Path,
-    mut copy: impl Write,
-    hash_chunk: fn(u32, &[u8]) -> u32,
-) -> io::Result<u32> {
+pub(crate) fn hash_source_file(path: &Path, mut copy: impl Write) -> io::Result<u32> {
     let mut file = fs::File::open(path)?;
     let length = u32::try_from(file.metadata()?.len())
         .map_err(|_| invalid(path, "source file is too large"))?;
@@ -2119,7 +2115,7 @@ fn hash_source_file_with(
         let size = buffer.len().min(remaining);
         let chunk = &mut buffer[..size];
         file.read_exact(chunk)?;
-        hash = hash_chunk(hash, chunk);
+        hash = fast_hash_with_signed_tail(hash, chunk);
         copy.write_all(chunk)?;
         remaining -= size;
     }

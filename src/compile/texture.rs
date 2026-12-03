@@ -1,9 +1,8 @@
 use super::static_assets::{declaration_id, validate_attributes};
 use super::{
-    CompiledAsset, Compiler, CustomData, has_content, hash_source_file_with, hash_xml, invalid,
+    CompiledAsset, Compiler, CustomData, has_content, hash_source_file, hash_xml, invalid,
     memory_stream_hash, required,
 };
-use crate::hash::fast_hash_with_signed_tail;
 use roxmltree::Node;
 use std::{io, path::Path};
 
@@ -54,7 +53,7 @@ impl Compiler<'_> {
         bool_attr("AllowAutomaticResize")?;
         let input = self.resolve(path, required(node, "File", path)?)?;
         let mut bytes = Vec::new();
-        let file_hash = hash_source_file_with(&input, &mut bytes, fast_hash_with_signed_tail)?;
+        let file_hash = hash_source_file(&input, &mut bytes)?;
         let format = node.attribute("OutputFormat").unwrap_or("DXT1");
         if !matches!(
             format,

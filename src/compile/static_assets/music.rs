@@ -5,10 +5,10 @@ use super::{
     significant_children, text_value, validate_attributes, write_import,
 };
 use crate::compile::{
-    CompiledAsset, Compiler, FILE_HASH_BLOCK, SAGE_NS, escape_xml, has_content, hash_source_file,
+    CompiledAsset, Compiler, SAGE_NS, escape_xml, has_content, hash_source_bytes, hash_source_file,
     hash_xml, invalid, memory_stream_hash, required,
 };
-use crate::hash::{asset_string_hash, fast_hash_with_seed};
+use crate::hash::asset_string_hash;
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::fs;
@@ -209,7 +209,7 @@ impl Compiler<'_> {
                 let bytes = fs::read(&file).map_err(|error| invalid(&file, error))?;
                 let length = u32::try_from(bytes.len())
                     .map_err(|_| invalid(&file, "Pathfinder map is too large"))?;
-                mix.push(hash_bytes(&bytes, length));
+                mix.push(hash_source_bytes(&bytes, length));
                 let mut payload = encode_words([0, 12, length]);
                 payload.extend_from_slice(&bytes);
                 payload.resize(payload.len().next_multiple_of(4), 0);
@@ -406,7 +406,7 @@ impl Compiler<'_> {
                 }
                 Ok(entry.insert(Header {
                     values,
-                    hash: hash_bytes(&bytes, length),
+                    hash: hash_source_bytes(&bytes, length),
                 }))
             }
         }
@@ -483,12 +483,6 @@ fn sdk_path(path: &Path) -> io::Result<String> {
         .unwrap_or(text)
         .replace('/', "\\")
         .to_ascii_lowercase())
-}
-
-fn hash_bytes(bytes: &[u8], length: u32) -> u32 {
-    bytes
-        .chunks(FILE_HASH_BLOCK)
-        .fold(length, fast_hash_with_seed)
 }
 
 const DYNAMIC_STATE: &str = "PathMusicGameDynamicState";
