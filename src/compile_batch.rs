@@ -164,21 +164,29 @@ pub(crate) fn stream_outputs(
 
 pub(crate) fn publish_map_stream(
     output: &Path,
+    cache_key: Option<&str>,
+    dependencies: &crate::compile::map_cache::Validation,
     compile: impl FnOnce() -> io::Result<CompiledStream>,
 ) -> io::Result<()> {
     publish_prepared(
         output,
         || {
             let mut outputs = Vec::new();
+            let (stream, cache) =
+                crate::compile::map_cache::capture(cache_key, dependencies, compile)?;
             // Map versions select the linked stream suffix. The compiler's
             // custom-data directory still uses the original map stream name.
             stream_outputs(
                 OsStr::new("map_mod"),
                 OsStr::new("map"),
-                compile()?,
+                stream,
                 &mut outputs,
             );
             outputs.push(("map.version".into(), Contents::Bytes(b"_mod\r\n".to_vec())));
+            outputs.push((
+                crate::compile::map_cache::NAME.into(),
+                cache.map_or(Contents::Remove, Contents::Bytes),
+            ));
             Ok(outputs)
         },
         |_| false,

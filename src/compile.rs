@@ -27,6 +27,7 @@ pub(crate) mod asset_workers;
 pub(crate) mod build_log;
 mod coverage;
 mod expressions;
+pub(crate) mod map_cache;
 mod merge_assets;
 mod precompiled;
 mod sdk_maps;
@@ -113,9 +114,9 @@ const SDK_BASE_MANIFESTS: [&str; 3] = ["audio.manifest", "global.manifest", "sta
 
 fn sdk_manifest_path(directory: &Path, relative: &Path, name: &str) -> PathBuf {
     let path = directory.join(relative);
-    if SDK_BASE_MANIFESTS.contains(&name) && !path.is_file() {
+    if SDK_BASE_MANIFESTS.contains(&name) && !map_cache::is_file(&path) {
         let nested = directory.join("sagexml").join(relative);
-        if nested.is_file() {
+        if map_cache::is_file(&nested) {
             return nested;
         }
     }
@@ -141,6 +142,7 @@ fn compile(
         reference_mode,
         None,
         None,
+        None,
     )
     .map(|(stream, _)| stream)
 }
@@ -152,6 +154,7 @@ fn compile_with_source_references(
     reference_mode: ReferenceMode,
     source_references: Option<&mut sdk_static::SourceReferences>,
     configured_map: Option<&sdk_maps::ConfiguredMapDirectory>,
+    shared_worldbuilder: Option<&Manifest<'_>>,
 ) -> io::Result<(CompiledStream, HashSet<AssetId>)> {
     let root = fs::canonicalize(data_root)?;
     let resolved_input = fs::canonicalize(input)?;
@@ -210,6 +213,7 @@ fn compile_with_source_references(
         )
     };
     let worldbuilder = match (reference_mode, reference_directory) {
+        (ReferenceMode::Map, _) if shared_worldbuilder.is_some() => None,
         (ReferenceMode::Map, Some(directory)) => {
             Some(crate::fix_assets::read_worldbuilder_manifest(directory)?)
         }
@@ -228,12 +232,13 @@ fn compile_with_source_references(
         .transpose()
         .map_err(io::Error::other)?;
     let schema_root = root.join("Schemas/xsd");
-    let game_object_schema =
-        if reference_directory.is_some() && schema_root.join("CnC3Types.xsd").try_exists()? {
-            Some(static_assets::game_object::Schema::load(&schema_root)?)
-        } else {
-            None
-        };
+    let schema_entry = schema_root.join("CnC3Types.xsd");
+    map_cache::watch(&schema_entry);
+    let game_object_schema = if reference_directory.is_some() && schema_entry.try_exists()? {
+        Some(static_assets::game_object::Schema::load(&schema_root)?)
+    } else {
+        None
+    };
     let mut compiler = Compiler {
         log: BuildLog::start(&resolved_input, &root),
         data_paths: paths("Data", "SageXml"),
@@ -282,6 +287,7 @@ fn compile_with_source_references(
         let relative = mod_root.strip_prefix(&compiler.root).unwrap();
         let stream_root = references.join(relative).join("data");
         let manifest = stream_root.join("mod.manifest");
+        map_cache::watch(&manifest);
         if manifest.try_exists()? {
             // ModStudio loads the mod before the map. Its assets are available for
             // reference resolution without adding a map-relative manifest import.
@@ -295,7 +301,7 @@ fn compile_with_source_references(
     }
     traversal?;
     compiler.add_referenced_instances()?;
-    compiler.finish(worldbuilder)
+    compiler.finish(shared_worldbuilder.or(worldbuilder.as_ref()))
 }
 
 #[derive(Clone)]
@@ -1361,7 +1367,7 @@ impl Compiler<'_> {
                 .iter()
                 .find_map(|root| {
                     let candidate = root.join(bucket).join(path);
-                    if candidate.is_file() {
+                    if map_cache::is_file(&candidate) {
                         // EA's map build preserves `./Mods` in source names.
                         // Mod Studio's AptUI build uses `.\Mods`, which EA normalizes.
                         let relative_mods_path = alias == "data"
@@ -1371,7 +1377,7 @@ impl Compiler<'_> {
                     }
                     if self.map_art_path.as_ref() == Some(root) && !bucket.is_empty() {
                         let flat = root.join(path);
-                        return flat.is_file().then_some((flat, false));
+                        return map_cache::is_file(&flat).then_some((flat, false));
                     }
                     None
                 })
@@ -1450,7 +1456,7 @@ impl Compiler<'_> {
             && SDK_BASE_MANIFESTS.contains(&name.as_str())
         {
             let found = directory.join(&relative);
-            if found.is_file() {
+            if map_cache::is_file(&found) {
                 found
             } else {
                 sdk_manifest_path(directory, Path::new(&name), &name)
@@ -1556,7 +1562,7 @@ impl Compiler<'_> {
             && is_stock_audio_catalog(Path::new(AUDIO_BASE), &manifest)
         {
             let patch = path.with_file_name(AUDIO_PATCH);
-            if patch.is_file() {
+            if map_cache::is_file(&patch) {
                 self.read_reference_manifest(&patch)?;
             }
         }
@@ -1730,7 +1736,7 @@ impl Compiler<'_> {
 
     fn finish(
         mut self,
-        worldbuilder: Option<Manifest<'_>>,
+        worldbuilder: Option<&Manifest<'_>>,
     ) -> io::Result<(CompiledStream, HashSet<AssetId>)> {
         if self.assets.is_empty()
             && (self.reference_directory.is_none() || self.reference_mode == ReferenceMode::Map)
@@ -1740,7 +1746,7 @@ impl Compiler<'_> {
         if let Some(log) = &self.log {
             log.phase("Resolving references");
         }
-        let worldbuilder_assets = worldbuilder.map_or_else(Vec::new, |manifest| manifest.assets);
+        let worldbuilder_assets = worldbuilder.map_or(&[][..], |manifest| &manifest.assets);
         let worldbuilder_by_id: HashMap<_, _> = worldbuilder_assets
             .iter()
             .map(|asset| (asset.id, asset))
@@ -2109,6 +2115,7 @@ fn hash_source_bytes(bytes: &[u8], length: u32) -> u32 {
 }
 
 pub(crate) fn hash_source_file(path: &Path, mut copy: impl Write) -> io::Result<u32> {
+    map_cache::watch(path);
     let mut file = fs::File::open(path)?;
     let length = u32::try_from(file.metadata()?.len())
         .map_err(|_| invalid(path, "source file is too large"))?;
@@ -2537,6 +2544,7 @@ fn read_with_context<'a, T>(
     path: &'a Path,
     read: impl FnOnce(&'a Path) -> io::Result<T>,
 ) -> io::Result<T> {
+    map_cache::watch(path);
     read(path)
         .map_err(|error| io::Error::new(error.kind(), format!("{} ({error})", path.display())))
 }

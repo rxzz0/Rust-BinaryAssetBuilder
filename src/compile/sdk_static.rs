@@ -88,6 +88,7 @@ pub fn compile_sdk_static_with_options(
                 ReferenceMode::SdkStatic,
                 Some(&mut references),
                 None,
+                None,
             )?;
             let mut outputs = Vec::new();
             for (name, stream) in references.streams {
@@ -206,6 +207,7 @@ impl SourceReferences {
                 Some(built_mods),
                 ReferenceMode::SdkStatic,
                 Some(self),
+                None,
                 None,
             );
             self.active.remove(source);

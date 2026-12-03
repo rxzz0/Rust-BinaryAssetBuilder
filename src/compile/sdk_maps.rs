@@ -1,15 +1,18 @@
 use super::{
-    RedirectedSdkDirectory, ReferenceMode, compile_map, compile_with_source_references, invalid,
+    RedirectedSdkDirectory, ReferenceMode, compile_with_source_references, invalid, map_cache,
     redirected_map_tree, redirected_sdk_map_directory,
 };
 use crate::compile_batch::publish_map_stream;
-use crate::manifest::{AssetEntry, AssetId};
+use crate::manifest::{AssetEntry, AssetId, Manifest};
 use crate::sdk_references::prepare_references;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 const DEFAULT_MAP_DIRECTORY: &str = "Misc/Data/Maps/Official";
 
@@ -314,53 +317,167 @@ fn build_maps(
     skip_precompiled: bool,
     configured: Option<&ConfiguredMapDirectory>,
 ) -> io::Result<usize> {
-    let mut compiled = 0;
+    let mut jobs = Vec::new();
+    let validation = map_cache::Validation::default();
     for map in maps {
         let name = map.file_name();
         let path = map.path();
         let result = (|| {
-            if skip_precompiled && has_precompiled_map(&path)? {
+            let destination = output.join(&name);
+            let managed = destination.join(map_cache::NAME).is_file();
+            if skip_precompiled && !managed && has_precompiled_map(&path)? {
                 println!("Skipping precompiled map {}", name.to_string_lossy());
-                return Ok(false);
+                return Ok(());
             }
-            let source = match map_source(&path)? {
-                Some(source) => source,
-                None => return Ok(false),
+            let Some(source) = map_source(&path)? else {
+                return Ok(());
             };
-            if let Some(data) = *game_data {
-                prepare_references(references, data)?;
-                *game_data = None;
+            let key = map_cache::key(
+                &source,
+                sdk_root,
+                references,
+                configured.map(|directory| directory.mod_relative.as_path()),
+            );
+            jobs.push((name.clone(), source, destination, key));
+            Ok(())
+        })();
+        report_map_result(&name, result, skip_precompiled)?;
+    }
+    if jobs.is_empty() {
+        return Ok(0);
+    }
+    let workers = if std::env::var_os("BAB_ASSET_WORKERS").is_some() {
+        super::asset_workers::worker_count()?
+    } else {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8)
+    };
+    if skip_precompiled {
+        let next = AtomicUsize::new(0);
+        let current: Vec<_> = (0..jobs.len()).map(|_| OnceLock::new()).collect();
+        run_map_workers(workers.min(jobs.len()), || {
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some((_, _, destination, key)) = jobs.get(index) else {
+                    break;
+                };
+                let _ = current[index].set(validation.current(destination, key.as_deref()));
             }
+        });
+        let mut current = current.into_iter();
+        jobs.retain(|(name, ..)| {
+            let reusable = current
+                .next()
+                .and_then(OnceLock::into_inner)
+                .unwrap_or(false);
+            if reusable {
+                println!("Reusing compiled map {}", name.to_string_lossy());
+            }
+            !reusable
+        });
+        if jobs.is_empty() {
+            return Ok(0);
+        }
+    }
+    let worldbuilder_bytes = (|| {
+        if let Some(data) = *game_data {
+            prepare_references(references, data)?;
+            *game_data = None;
+        }
+        crate::fix_assets::read_worldbuilder_manifest(references)
+    })();
+    let worldbuilder = worldbuilder_bytes
+        .as_ref()
+        .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+        .and_then(|bytes| Manifest::parse(bytes).map_err(io::Error::other));
+    let worldbuilder = match worldbuilder {
+        Ok(worldbuilder) => worldbuilder,
+        Err(error) => {
+            for (name, ..) in &jobs {
+                report_map_result(
+                    name,
+                    Err(io::Error::new(error.kind(), error.to_string())),
+                    skip_precompiled,
+                )?;
+            }
+            return Ok(0);
+        }
+    };
+    let next = AtomicUsize::new(0);
+    let results: Vec<OnceLock<_>> = (0..jobs.len()).map(|_| OnceLock::new()).collect();
+    let run_worker = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some((name, source, destination, key)) = jobs.get(index) else {
+                break;
+            };
             println!(
                 "Compiling map overrides with Rust {}",
                 name.to_string_lossy()
             );
-            publish_map_stream(&output.join(&name), || match configured {
-                Some(directory) => compile_with_source_references(
-                    &source,
+            let key = key.clone().or_else(|| {
+                map_cache::key(
+                    source,
+                    sdk_root,
+                    references,
+                    configured.map(|directory| directory.mod_relative.as_path()),
+                )
+            });
+            let result = publish_map_stream(destination, key.as_deref(), &validation, || {
+                map_cache::watch(source);
+                map_cache::watch(&references.join("worldbuilder.manifest"));
+                map_cache::watch(&references.join("sagexml/worldbuilder.manifest"));
+                compile_with_source_references(
+                    source,
                     sdk_root,
                     Some(references),
                     ReferenceMode::Map,
                     None,
-                    Some(directory),
+                    configured,
+                    Some(&worldbuilder),
                 )
-                .map(|(stream, _)| stream),
-                None => compile_map(&source, sdk_root, references),
-            })?;
-            Ok(true)
-        })();
-        match result {
-            Ok(built) => compiled += usize::from(built),
-            Err(error) if skip_precompiled => {
-                eprintln!(
-                    "Error: Map '{}' failed to compile. {error}",
-                    name.to_string_lossy()
-                );
+                .map(|(stream, _)| stream)
+            });
+            let failed = result.is_err();
+            let _ = results[index].set(result);
+            if failed && !skip_precompiled {
+                next.store(jobs.len(), Ordering::Relaxed);
             }
-            Err(error) => return Err(error),
+        }
+    };
+    run_map_workers(workers.min(jobs.len()), run_worker);
+    let mut compiled = 0;
+    for ((name, ..), result) in jobs.into_iter().zip(results) {
+        if let Some(result) = result.into_inner() {
+            compiled += usize::from(result.is_ok());
+            report_map_result(&name, result, skip_precompiled)?;
         }
     }
     Ok(compiled)
+}
+
+fn run_map_workers(workers: usize, work: impl Fn() + Sync) {
+    thread::scope(|scope| {
+        let work = &work;
+        for _ in 1..workers {
+            scope.spawn(work);
+        }
+        work();
+    });
+}
+
+fn report_map_result(name: &OsStr, result: io::Result<()>, keep_going: bool) -> io::Result<()> {
+    match result {
+        Err(error) if keep_going => {
+            eprintln!(
+                "Error: Map '{}' failed to compile. {error}",
+                name.to_string_lossy()
+            );
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 pub(super) fn worldbuilder_dependencies(

@@ -4,7 +4,7 @@
 
 - **Upheaval tester verification.** Step 6 supports all four AptUI payload types. Step 7 now follows EA's duplicate precedence for loose `.asset` inputs. Retest the complete Upheaval 2.0 build with the checkpoint 672 executable and Merge Assets enabled.
 
-- **Map build performance.** Map builds take a long time. Profile the map build stages in a later pass.
+- **Map build performance.** Normal builds reuse tracked Rust map streams when their inputs match. Forced builds run in parallel with a shared WorldBuilder manifest. Surge's 28 unchanged maps took 9.52 seconds and a forced rebuild took 148.09 seconds. The forced path remains above the 10-second target. See `target/surge-rebuild-674/release-timing.txt`.
 
 - **BIG packing performance.** The SDK's `MakeBig.exe` is slow. Build a faster standalone `make-big.exe` using the existing Rust packer, benchmark it against EA's tool, and verify byte-identical archives for the SDK build paths.
 
@@ -31,6 +31,8 @@
 - **SDK tool parity.** Native XInclude covers the verified XPath 1.0, `element()`, `xpath1()`, namespace and ordered fallback cases. Its portable text decoder handles UTF-8, UTF-16, UTF-32, ASCII, Latin-1 and Windows-1252. Windows builds also handle the verified Central European, Cyrillic, Turkish, Hebrew, Arabic, Baltic, Vietnamese, Japanese, Chinese and Korean labels. Some malformed multibyte sequences decode differently from .NET. The probes and decoding comparison are in `target/sdk-parity-651`. Rust matches the tested RA3 draw verifier checks. EA rejects invalid optional fields such as `ConditionsYes="NONE"` and a command reference containing a replacement character, both standalone and inherited. Rust currently warns and drops invalid optional values. Resident mode, the EA plugin and metrics interfaces, and W3XViewer have no Rust equivalent.
 
 ## Checkpoints
+
+- Checkpoint 674 — Added parallel map rebuilds and per-map dependency tracking for normal builds. Existing precompiled maps remain eligible for the legacy skip until rebuilt once with Rust. Verified selective XML-include invalidation, recovery after deleted output, identical reference republishing, and cache exclusion from BIG archives. All 140 Surge outputs matched the prior sequential Rust build, and the final release passed the five map tests, formatting and strict Clippy. Installed and verified SDK, root and tester copies at SHA-256 `318545172BC15C4653BEEDE2110DA0CC667EB044F9766079D5472F2A6662FFB0`.
 
 - Checkpoint 673 — Matched Mod Studio's EA AptUI source-path spelling for SDK `DATA:` includes. A fresh Rust AptUI compile matches all 30 entries in the supplied EA archive. Repacking the supplied Rust stream with the three rebuilt manifests matches the entire EA archive byte for byte. All 497 Windows x64 tests, formatting and strict Clippy passed. Installed and verified SDK, root and tester copies at SHA-256 `3B88ABD69D2807EF4058126598AD0A5DEEF148FA5EBDACD46EBC9D4A22DD1E05`. Usage was 100% of the five-hour window and 16% of the weekly window at the check.
 

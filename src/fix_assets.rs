@@ -287,7 +287,7 @@ pub(crate) fn external_ids(
             references.join("sagexml").join(relative),
         ]
         .into_iter()
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| crate::compile::map_cache::is_file(candidate))
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -305,7 +305,7 @@ pub(crate) fn external_ids(
             .file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case(AUDIO_BASE))
             && is_stock_audio_catalog(Path::new(AUDIO_BASE), &manifest)
-            && path.with_file_name(AUDIO_PATCH).is_file()
+            && crate::compile::map_cache::is_file(&path.with_file_name(AUDIO_PATCH))
         {
             pending.push((
                 path.parent().unwrap_or(references).to_path_buf(),

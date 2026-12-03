@@ -4566,6 +4566,48 @@ fn sdk_map_publishing_preserves_sources_and_previous_stream_on_failure() {
 }
 
 #[test]
+fn sdk_map_cache_rebuilds_only_affected_maps() {
+    use binary_asset_builder::compile::compile_sdk_map_overrides;
+
+    let root = scratch_root();
+    let maps = root.join("Mods/Test/Misc/Data/Maps/Official");
+    let first = maps.join("First");
+    let second = maps.join("Second");
+    let xml = |id| {
+        format!(
+            r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset"><GameMap id="{id}"/></AssetDeclaration>"#
+        )
+    };
+    for (directory, id) in [(&first, "First"), (&second, "Second")] {
+        fs::create_dir_all(directory).unwrap();
+        fs::write(directory.join("map.xml"), xml(id)).unwrap();
+    }
+    let first_source = first.join("assets.xml");
+    fs::rename(first.join("map.xml"), &first_source).unwrap();
+    fs::write(first.join("map.xml"), r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset"><Includes><Include type="all" source="assets.xml"/></Includes></AssetDeclaration>"#).unwrap();
+    let stock = compile_static(&first.join("map.xml"), &root, &root).unwrap();
+    let reference = root.join("worldbuilder.manifest");
+    fs::write(&reference, &stock.manifest).unwrap();
+    let build = |skip| compile_sdk_map_overrides(&maps, &root, &root, &maps, None, skip).unwrap();
+
+    assert_eq!(build(false), 2);
+    assert_eq!(build(true), 0);
+    fs::write(&reference, &stock.manifest).unwrap();
+    assert_eq!(build(true), 0);
+    fs::write(&first_source, xml("FirstChanged")).unwrap();
+    assert_eq!(build(true), 1);
+    assert_eq!(build(true), 0);
+
+    fs::remove_file(second.join("map_mod.relo")).unwrap();
+    assert_eq!(build(true), 1);
+    assert_eq!(build(true), 0);
+    let stock = compile_static(&first.join("map.xml"), &root, &root).unwrap();
+    fs::write(reference, stock.manifest).unwrap();
+    assert_eq!(build(true), 2);
+    assert_eq!(build(false), 2);
+}
+
+#[test]
 fn sdk_map_skip_preserves_complete_versioned_streams_and_builds_partial_ones() {
     let root = scratch_root();
     let maps = root.join("Mods/Test/Misc/Data/Maps/Official");
@@ -4591,18 +4633,21 @@ fn sdk_map_skip_preserves_complete_versioned_streams_and_builds_partial_ones() {
     let stock = compile_static(&source, &root, &root).unwrap();
     fs::write(root.join("worldbuilder.manifest"), &stock.manifest).unwrap();
 
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
-        .arg("compile-maps-sdk")
-        .arg(&maps)
-        .arg("--sdk-root")
-        .arg(&root)
-        .arg("--references")
-        .arg(&root)
-        .arg("--output")
-        .arg(&maps)
-        .arg("--skip-precompiled")
-        .output()
-        .unwrap();
+    let build = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
+            .arg("compile-maps-sdk")
+            .arg(&maps)
+            .arg("--sdk-root")
+            .arg(&root)
+            .arg("--references")
+            .arg(&root)
+            .arg("--output")
+            .arg(&maps)
+            .arg("--skip-precompiled")
+            .output()
+            .unwrap()
+    };
+    let result = build();
     let errors = String::from_utf8(result.stderr).unwrap();
     assert!(result.status.success(), "{errors}");
     assert!(
@@ -4621,13 +4666,13 @@ fn sdk_map_skip_preserves_complete_versioned_streams_and_builds_partial_ones() {
         fs::read(complete.join("map.1.12.RELO")).unwrap(),
         b"existing"
     );
-    assert_eq!(
-        binary_asset_builder::compile::compile_sdk_map_overrides(
-            &maps, &root, &root, &maps, None, true
-        )
-        .unwrap(),
-        0
+    let repeat = build();
+    assert!(
+        repeat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repeat.stderr)
     );
+    assert!(String::from_utf8_lossy(&repeat.stdout).contains("Compiled 0 map override streams"));
 }
 
 #[cfg(windows)]

@@ -91,6 +91,7 @@ impl Schema {
         path: &Path,
         visited: &mut HashSet<PathBuf>,
     ) -> io::Result<()> {
+        crate::compile::map_cache::watch(path);
         let path = fs::canonicalize(path).map_err(|error| invalid(path, error))?;
         if !path.starts_with(root) {
             return Err(invalid(
