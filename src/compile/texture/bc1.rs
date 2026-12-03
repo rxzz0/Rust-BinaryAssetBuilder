@@ -821,7 +821,8 @@ fn quantize(
 ) -> (Candidate, f64) {
     let lower = endpoints.map(|point| {
         std::array::from_fn::<_, 3, _>(|i| {
-            let byte = point[i] * (255.0 / WEIGHTS[i]);
+            // Unweight before scaling so saturated endpoints reach byte 255 exactly.
+            let byte = (point[i] / WEIGHTS[i]) * 255.0;
             let code = ((byte as u16) >> if i == 1 { 2 } else { 3 }).min(MAX_CODE[i]);
             if f64::from(expand(code, i)) > byte {
                 code.saturating_sub(1)

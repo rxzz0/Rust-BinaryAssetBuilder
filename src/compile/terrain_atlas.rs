@@ -873,6 +873,35 @@ mod tests {
     }
 
     #[test]
+    fn terrain_bc3_quantizes_a_saturated_endpoint_to_full_scale() {
+        let pixels = [
+            [71, 73, 75, 255],
+            [99, 102, 104, 255],
+            [110, 116, 118, 255],
+            [117, 122, 123, 255],
+            [90, 93, 93, 255],
+            [84, 89, 91, 255],
+            [94, 99, 101, 255],
+            [87, 93, 92, 255],
+            [104, 107, 107, 255],
+            [88, 90, 90, 255],
+            [102, 100, 101, 255],
+            [117, 118, 117, 255],
+            [92, 91, 92, 255],
+            [82, 81, 80, 255],
+            [179, 176, 177, 255],
+            [255, 255, 255, 255],
+        ];
+        let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
+        let normalized = colors.map(|color| color.map(|value| f64::from(value as f32 / 255.0)));
+        let block = encode_terrain_bc3(&pixels, &colors, &normalized);
+        assert_eq!(
+            &block[8..],
+            &[0xdf, 0xff, 0x0c, 0x63, 0x55, 0x55, 0x55, 0x25]
+        );
+    }
+
+    #[test]
     fn terrain_bc3_can_interpolate_a_constant_channel() {
         let pixels = std::array::from_fn(|i| [158, 60 + (i % 4) as u8, 240 + (i / 4) as u8, 255]);
         let colors = pixels.map(|[b, g, r, _]| [b, g, r].map(f64::from));
