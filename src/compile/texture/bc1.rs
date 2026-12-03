@@ -340,12 +340,13 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
     }
     let points = &point[..count];
     let frequency = &frequency[..count];
-    let quantization = if count == 2 && matches!(mode, Mode::Dxt1 | Mode::Dxt1ThreeColor) {
-        Quantization::OpaquePair
-    } else {
-        Quantization::Cluster
+    let opaque = matches!(mode, Mode::Dxt1 | Mode::Dxt1ThreeColor);
+    let quantization = match (opaque, count) {
+        (true, 2) => Quantization::OpaquePair,
+        (true, _) => Quantization::WeightedEndpoints,
+        (false, _) => Quantization::Cluster,
     };
-    let projection = if matches!(mode, Mode::Dxt1 | Mode::Dxt1ThreeColor) {
+    let projection = if opaque {
         RangeProjection::Normalized
     } else {
         RangeProjection::Direct
@@ -359,12 +360,16 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
                 solid(rgb[0], colors, explicit_alpha && colors == 4, solid_grid())
             }
         } else {
-            let fit = fit_colors(points, frequency, colors);
-            let quantization = if mode == Mode::Dxt1 && fit.colors == 4 && count > 2 {
-                Quantization::FourColor
-            } else {
-                quantization
-            };
+            let mut fit = fit_colors(points, frequency, colors);
+            if opaque && count > 2 {
+                // The centered search preserves the seed's direction. Reversing
+                // the endpoints changes which equally good RGB565 pair is first.
+                let [a, b] = fit_centered_colors(points, frequency, colors);
+                let [first, second] = fit.endpoints;
+                if dot(subtract(second, first), subtract(b, a)) < 0.0 {
+                    fit.endpoints.swap(0, 1);
+                }
+            }
             let mut encoded = quantize_fit(
                 fit,
                 points,
@@ -698,7 +703,7 @@ fn fit_order(
     best
 }
 
-fn fit_centered_four_colors(points: &[Color], weights: &[f64]) -> [Color; 2] {
+fn fit_centered_colors(points: &[Color], weights: &[f64], colors: usize) -> [Color; 2] {
     let count = points.len();
     let scale = 1.0 / weights.iter().sum::<f64>();
     let mean: Color = std::array::from_fn(|i| {
@@ -771,7 +776,7 @@ fn fit_centered_four_colors(points: &[Color], weights: &[f64]) -> [Color; 2] {
             previous[visited] = order;
             visited += 1;
             let (endpoints, projection, score) =
-                fit_centered_order(points, weights, &order[..count]);
+                fit_centered_order(points, weights, &order[..count], colors);
             axis = projection;
             last = Some((endpoints, score));
         }
@@ -787,6 +792,7 @@ fn fit_centered_order(
     points: &[Color],
     weights: &[f64],
     order: &[usize],
+    colors: usize,
 ) -> ([Color; 2], Color, f64) {
     struct Partition {
         axis: Color,
@@ -817,7 +823,8 @@ fn fit_centered_order(
     }
     for first in (1..=count).rev() {
         for second in (first..=count).rev() {
-            for third in (second..=count).rev() {
+            let first_third_cut = if colors == 3 { count } else { second };
+            for third in (first_third_cut..=count).rev() {
                 let mean_level = (tail[first].weight + tail[second].weight) + tail[third].weight;
                 // Each cut raises the level by one. The squared level increases by 1, 3, 5.
                 let variance = ((tail[first].weight + 3.0 * tail[second].weight)
@@ -859,7 +866,7 @@ fn fit_centered_order(
 #[test]
 fn four_color_fit_keeps_the_later_partition_when_scores_tie() {
     let points = [0.0, 1.0, 2.0, 3.0, 5.0, 6.0, 8.0, 11.0].map(|v| [v - 4.5, 0.0, 0.0]);
-    let (endpoints, _, _) = fit_centered_order(&points, &[0.125; 8], &[0, 1, 2, 3, 4, 5, 6, 7]);
+    let (endpoints, _, _) = fit_centered_order(&points, &[0.125; 8], &[0, 1, 2, 3, 4, 5, 6, 7], 4);
 
     assert_eq!(
         endpoints,
@@ -924,7 +931,7 @@ pub(in crate::compile) fn quantize_terrain_pair(
 ) -> [u16; 2] {
     let points = colors.map(weighted);
     // The terrain search enumerates the second endpoint's code first.
-    let (candidate, _) = quantize(points, &points, &counts, 4, Quantization::FourColor);
+    let (candidate, _) = quantize(points, &points, &counts, 4, Quantization::WeightedEndpoints);
     candidate.endpoints.map(pack_endpoint)
 }
 
@@ -961,7 +968,7 @@ fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
     let mut endpoints = if len == 2 {
         fit_colors(points, counts, 4).endpoints
     } else {
-        fit_centered_four_colors(points, counts)
+        fit_centered_colors(points, counts, 4)
     };
     if endpoints.iter().any(|point| {
         point
@@ -978,7 +985,13 @@ fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
         )
         .endpoints;
     }
-    let (mut search, _) = quantize(endpoints, points, counts, 4, Quantization::FourColor);
+    let (mut search, _) = quantize(
+        endpoints,
+        points,
+        counts,
+        4,
+        Quantization::WeightedEndpoints,
+    );
     // Compare the packed palettes in input order. Even equal color counts can
     // produce different sums when the individual errors round differently.
     let (search_error, selectors) = score_packed_palette(search, &samples, &[1.0; 16]);
@@ -1038,7 +1051,7 @@ fn score_packed_palette(
 enum Quantization {
     Cluster,
     OpaquePair,
-    FourColor,
+    WeightedEndpoints,
 }
 
 fn quantize(
@@ -1048,7 +1061,7 @@ fn quantize(
     colors: usize,
     quantization: Quantization,
 ) -> (Candidate, f64) {
-    let second_endpoint_first = matches!(quantization, Quantization::FourColor);
+    let second_endpoint_first = matches!(quantization, Quantization::WeightedEndpoints);
     let weight_before_squaring = !matches!(quantization, Quantization::Cluster);
     let lower = endpoints.map(|point| {
         std::array::from_fn::<_, 3, _>(|i| {

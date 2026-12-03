@@ -737,6 +737,34 @@ mod tests {
     }
 
     #[test]
+    fn dxt1_opaque_keeps_fit_direction_for_rgb565_ties() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 4;
+        tga[14] = 4;
+        tga[16] = 32;
+        tga[17] = 0x28;
+        let colors = [
+            [93, 48, 253, 255],
+            [93, 47, 251, 255],
+            [95, 49, 251, 255],
+            [95, 49, 249, 255],
+            [95, 48, 249, 255],
+        ];
+        for index in [0, 1, 2, 3, 4, 3, 3, 4, 2, 4, 1, 0, 2, 4, 1, 1] {
+            tga.extend(colors[index]);
+        }
+
+        for three_color in [false, true] {
+            let dds = compile_tga(&tga, false, "DXT1", three_color).unwrap();
+            assert_eq!(
+                &dds[128..],
+                &[0xab, 0xf1, 0x6c, 0xf9, 0xaa, 0xaa, 0xaa, 0xaa]
+            );
+        }
+    }
+
+    #[test]
     fn dxt1_opaque_range_uses_normalized_projection() {
         let mut tga = vec![0; 18];
         tga[2] = 2;
