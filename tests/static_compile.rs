@@ -32,6 +32,19 @@ fn sdk_static_worldbuilder_warnings_follow_art_placeholders() {
     fs::create_dir_all(&built).unwrap();
     fs::write(art.join("pLaCeHoLdEr.TGA"), []).unwrap();
     fs::write(art.join("ArchiveOnly.w3x"), []).unwrap();
+    fs::write(
+        art.join("TexturePlaceholder.XML"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><AssetDeclaration></AssetDeclaration>",
+    )
+    .unwrap();
+    fs::write(
+        art.join("WrongType.xml"),
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <Texture id="TextureFromXml" File="AnotherName.dds"/>
+            <OnDemandTexture id="WrongType" File="AnotherName.dds"/>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
     let stock = root.join("Stock.xml");
     fs::write(
         &stock,
@@ -59,6 +72,15 @@ fn sdk_static_worldbuilder_warnings_follow_art_placeholders() {
             <PackedTextureImage id="Absent" Texture="ArchiveOnly">
                 <Dimensions x="4" y="4"/><Coords x="0" y="0"/><TextureDimensions x="4" y="4"/>
             </PackedTextureImage>
+            <PackedTextureImage id="XmlPlaceholder" Texture="textureplaceholder">
+                <Dimensions x="4" y="4"/><Coords x="0" y="0"/><TextureDimensions x="4" y="4"/>
+            </PackedTextureImage>
+            <PackedTextureImage id="XmlDeclaration" Texture="TextureFromXml">
+                <Dimensions x="4" y="4"/><Coords x="0" y="0"/><TextureDimensions x="4" y="4"/>
+            </PackedTextureImage>
+            <PackedTextureImage id="XmlWrongType" Texture="WrongType">
+                <Dimensions x="4" y="4"/><Coords x="0" y="0"/><TextureDimensions x="4" y="4"/>
+            </PackedTextureImage>
         </AssetDeclaration>"#,
     )
     .unwrap();
@@ -79,12 +101,23 @@ fn sdk_static_worldbuilder_warnings_follow_art_placeholders() {
     };
     let warnings = compile();
     assert!(!warnings.contains("Texture:Placeholder"), "{warnings}");
+    assert!(
+        !warnings.contains("Texture:textureplaceholder"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("Texture:TextureFromXml"), "{warnings}");
+    assert!(warnings.contains("Texture:WrongType"), "{warnings}");
     assert!(warnings.contains("Texture:ArchiveOnly"), "{warnings}");
     let stream = built.join("mods/test/data/mod.manifest");
     let prior = fs::read(&stream).unwrap();
     fs::rename(&art, root.join("RemovedArt")).unwrap();
     let warnings = compile();
     assert!(warnings.contains("Texture:Placeholder"), "{warnings}");
+    assert!(
+        warnings.contains("Texture:textureplaceholder"),
+        "{warnings}"
+    );
+    assert!(warnings.contains("Texture:TextureFromXml"), "{warnings}");
     assert_eq!(fs::read(&stream).unwrap(), prior);
     fs::remove_dir_all(root).unwrap();
 }

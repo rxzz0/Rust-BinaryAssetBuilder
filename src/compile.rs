@@ -608,6 +608,7 @@ const ART_W3X_PLACEHOLDER_TYPES: &[&str] = &[
     "W3DHierarchy",
     "W3DAnimation",
 ];
+const ART_TEXTURE_TYPES: &[&str] = &["Texture", "OnDemandTexture"];
 
 fn sdk_art_ids<'a>(
     root: &Path,
@@ -615,8 +616,11 @@ fn sdk_art_ids<'a>(
 ) -> io::Result<HashSet<AssetId>> {
     let mut referenced_names = HashSet::new();
     let mut w3x_basenames = HashSet::new();
+    let texture_types = [fast_hash(b"Texture"), fast_hash(b"OnDemandTexture")];
+    let mut has_texture_references = false;
     for reference in references {
         referenced_names.insert(reference.id.instance_id);
+        has_texture_references |= texture_types.contains(&reference.declared_id().type_id);
         if let Some((kind, name)) = reference
             .name
             .as_deref()
@@ -657,7 +661,13 @@ fn sdk_art_ids<'a>(
             let types: &[&str] = match extension.to_ascii_lowercase().as_str() {
                 "w3x" if directly_referenced || w3x_basenames.contains(&instance_id) => {
                     if let Ok(xml) = fs::read_to_string(&path)
-                        && sdk_art_w3x_declarations(&xml, &name, &referenced_names, &mut ids)
+                        && sdk_art_declarations(
+                            &xml,
+                            ART_W3X_TYPES,
+                            Some(&name),
+                            &referenced_names,
+                            &mut ids,
+                        )
                         && directly_referenced
                     {
                         // A filename alone cannot establish that a specific mesh exists.
@@ -666,7 +676,24 @@ fn sdk_art_ids<'a>(
                         continue;
                     }
                 }
-                "dds" | "tga" if directly_referenced => &["Texture", "OnDemandTexture"],
+                "xml" if has_texture_references => {
+                    if let Ok(xml) = fs::read_to_string(&path)
+                        && sdk_art_declarations(
+                            &xml,
+                            ART_TEXTURE_TYPES,
+                            None,
+                            &referenced_names,
+                            &mut ids,
+                        )
+                        && directly_referenced
+                    {
+                        // The SDK ships ordinary textures as empty AssetDeclaration XML files.
+                        &["Texture"]
+                    } else {
+                        continue;
+                    }
+                }
+                "dds" | "tga" if directly_referenced => ART_TEXTURE_TYPES,
                 _ => continue,
             };
             ids.extend(types.iter().map(|kind| AssetId {
@@ -678,10 +705,11 @@ fn sdk_art_ids<'a>(
     Ok(ids)
 }
 
-// Empty SDK placeholders carry only a filename. Real W3X files identify each asset by type and ID.
-fn sdk_art_w3x_declarations(
+// Returns whether this file is an empty SDK placeholder.
+fn sdk_art_declarations(
     xml: &str,
-    stem: &str,
+    types: &[&str],
+    stem: Option<&str>,
     referenced_names: &HashSet<u32>,
     ids: &mut HashSet<AssetId>,
 ) -> bool {
@@ -699,16 +727,18 @@ fn sdk_art_w3x_declarations(
     let is_placeholder = declarations.peek().is_none();
     for node in declarations {
         let kind = node.tag_name().name();
-        if ART_W3X_TYPES.contains(&kind)
+        if types.contains(&kind)
             && let Some(id) = node.attribute("id")
         {
             let id = id.to_ascii_lowercase();
             let instance_id = fast_hash(id.as_bytes());
             if referenced_names.contains(&instance_id)
-                && (id == stem
-                    || id
-                        .strip_prefix(stem)
-                        .is_some_and(|tail| tail.starts_with('.')))
+                && stem.is_none_or(|stem| {
+                    id == stem
+                        || id
+                            .strip_prefix(stem)
+                            .is_some_and(|tail| tail.starts_with('.'))
+                })
             {
                 ids.insert(AssetId {
                     type_id: fast_hash(kind.as_bytes()),
