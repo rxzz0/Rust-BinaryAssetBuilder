@@ -35,6 +35,8 @@
 
 ## Checkpoints
 
+- Checkpoint 691 — Compared the new GenEvo Step 6 pair. All 25,228 assets have the same IDs and order. The manifest differs in 30 instance hashes (25 GameObject, three W3DMesh and two W3DContainer) and the stream checksum. Eight separate textures differ in BIN payload fingerprints, including three portraits and five sky textures. All imports, relocations and chunk sizes agree. These counts supersede the earlier full-capture counts. Final archive parity and the underlying causes remain unverified for this build.
+
 - Checkpoint 690 — Received a fresh GenEvo Step 6 EA and Rust manifest/fingerprint pair on 2026-12-04. The tester reported using the previous day's Rust executable. Its exact build hash is unconfirmed. Compare this pair in a later pass before carrying forward mismatch counts from the previous capture. Files remain in Downloads. Recorded SHA-256 values only.
 
   - `GenEvo-Step6-Rust.fingerprints.tsv` — `4538FC41607963E0A88BE73D125C95B8F27B4DB9AA5905A533CC6B727B9EB7BA`
