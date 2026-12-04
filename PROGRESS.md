@@ -37,6 +37,8 @@
 
 ## Checkpoints
 
+- Checkpoint 704 — `Compare-ModBins.cmd` now compares repeated asset IDs by occurrence in manifest order. Both captured GenEvo manifests contain the same four repeated IDs. Verified the full 1,896,277,432-byte combined layout with synthetic BIN data and identified a one-byte difference in the second occurrence of the reported ID. Also verified missing occurrences, header-only differences and truncated input. Published the updated helper in `tester`. No compiler change. Five-hour usage 95% used, weekly usage 77% used.
+
 - Checkpoint 703 — Added `Compare-ModBins.cmd` for the two final GenEvo `mod.bin` files. It reads each existing linked manifest and streams the BIN payloads locally, then writes a differences-only TSV with IDs, offsets, sizes and SHA-256 values. Verified identical inputs, a single changed byte across the read-buffer boundary, header-only differences, and rejection of truncated or mismatched inputs. The helper is in the tester folder. Awaiting the tester's final BIN comparison. No compiler change.
 
 - Checkpoint 702 — SDK Global Data now uses EA's schema and asset dependency sort. Reordering the 555 captured GenEvo assets reproduced EA's `mapmetadata_mod` manifest, BIN, IMP and RELO byte for byte. The installed release matched all four files in a fresh mixed-asset EA probe and all 16 linked files across four fresh Surge Global Data streams. All 513 Windows x64 tests, formatting and strict Clippy passed. Refreshed Graphify and verified SDK, project-root and tester executables at SHA-256 `38E6642F0C8C42A4480BD969CD38A03605A53AC6634EEDC262EB70160F841716`. Full GenEvo archive verification and eight DXT1 payload differences remain open. Local build logs are under `target/global-order-702/logs`.
