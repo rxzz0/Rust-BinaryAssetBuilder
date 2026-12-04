@@ -28,7 +28,21 @@ fn fit_two_colors(
     let pattern = colors.map(|sample| usize::from(sample != pair[0]));
     let second_count = pattern.iter().sum::<usize>() as f64;
     let counts = [16.0 - second_count, second_count];
-    let samples = pair.map(|color| color.map(|value| f64::from(value as f32 / 255.0) * 255.0));
+    // Keep the mip filter's single-precision rounding when it still gives two colors.
+    let filtered_pair = [
+        normalized[0],
+        normalized[pattern.iter().position(|&i| i == 1).unwrap()],
+    ];
+    let points = if normalized
+        .iter()
+        .zip(pattern)
+        .all(|(&color, index)| color == filtered_pair[index])
+    {
+        filtered_pair.map(|color| color.map(|value| f64::from(value as f32)))
+    } else {
+        pair.map(|color| color.map(|value| f64::from(value as f32 / 255.0)))
+    };
+    let samples = points.map(|color| color.map(|value| value * 255.0));
     let weights = LEGACY_WEIGHTS.map(f64::from);
     let fit = |palette: [[f64; 3]; 4]| {
         samples.map(|sample| {
@@ -73,10 +87,7 @@ fn fit_two_colors(
         }
     };
 
-    let [mut a, mut b] = quantize_terrain_pair(
-        samples.map(|[b, g, r]| [r / 255.0, g / 255.0, b / 255.0]),
-        counts,
-    );
+    let [mut a, mut b] = quantize_terrain_pair(points.map(|[b, g, r]| [r, g, b]), counts);
     let mut order = [0, 2, 3, 1];
     if a < b {
         std::mem::swap(&mut a, &mut b);
@@ -114,6 +125,20 @@ fn rgb_palette(endpoints: [u16; 2]) -> [[f64; 3]; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_color_mip_preserves_rounding_at_the_atlas_corner() {
+        let pair = [[0.380859375, 0.4462890625, 0.4755859375], [0.0; 3]];
+        let mut colors = [pair[1]; 16];
+        colors[0] = pair[0];
+        let mut normalized = [[0.0; 3]; 16];
+        normalized[0] =
+            [0x3ac3_c3c4, 0x3ae5_6566, 0x3af4_7475].map(|bits| f64::from(f32::from_bits(bits)));
+        assert_eq!(
+            fit_two_colors(&colors, pair, &normalized),
+            [0x20, 0x08, 0, 0, 0x55, 0x55, 0x55, 0x55]
+        );
+    }
 
     #[test]
     fn two_color_fit_compares_adjacent_codes_using_the_packed_palette() {
