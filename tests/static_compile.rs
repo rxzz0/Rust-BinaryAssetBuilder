@@ -90,6 +90,67 @@ fn sdk_static_worldbuilder_warnings_follow_art_placeholders() {
 }
 
 #[test]
+fn sdk_static_animation_in_art_does_not_hide_a_missing_model() {
+    let root = scratch_root();
+    let input = root.join("Mods/Test/Data/Mod.xml");
+    let art = root.join("Art/EX");
+    let built = root.join("builtmods");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    fs::create_dir_all(&art).unwrap();
+    let w3x = art.join("ModelAndAnimation.w3x");
+    fs::write(&w3x, "<AssetDeclaration/>").unwrap();
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <GameObject id="Probe"><Draws><ScriptedModelDraw id="ModuleTag_Draw">
+                <ModelConditionState ParseCondStateType="PARSE_DEFAULT"><Model Name="ModelAndAnimation"/></ModelConditionState>
+                <AnimationState ParseCondStateType="PARSE_DEFAULT">
+                    <Animation AnimationName="ModelAndAnimation" AnimationMode="LOOP"/>
+                </AnimationState>
+            </ScriptedModelDraw></Draws><Body><ImmortalBody id="ModuleTag_Body" MaxHealth="1"/></Body></GameObject>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let compile = || {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
+            .arg("compile-static-sdk")
+            .arg(&input)
+            .arg("--sdk-root")
+            .arg(&root)
+            .arg("--output")
+            .arg(&built)
+            .env_remove("BAB_NO_WARNINGS")
+            .output()
+            .unwrap();
+        let warnings = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{warnings}");
+        let stream = ["bin", "imp", "manifest", "relo"]
+            .map(|ext| fs::read(built.join(format!("mods/test/data/mod.{ext}"))).unwrap());
+        (warnings, stream)
+    };
+    let (warnings, baseline) = compile();
+    assert!(!warnings.contains("ModelAndAnimation"), "{warnings}");
+    fs::write(
+        w3x,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <W3DAnimation id="ModelAndAnimation" NumFrames="1" FrameRate="30"/>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let (warnings, stream) = compile();
+    assert!(
+        warnings.contains("BaseRenderAssetType:ModelAndAnimation"),
+        "{warnings}"
+    );
+    assert!(
+        !warnings.contains("W3DAnimation:ModelAndAnimation"),
+        "{warnings}"
+    );
+    assert_eq!(stream, baseline);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn apt_ui_preserves_dds_with_optional_resize_setting() {
     use binary_asset_builder::compile::compile_apt_ui;
 

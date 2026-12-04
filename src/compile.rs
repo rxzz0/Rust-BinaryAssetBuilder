@@ -595,8 +595,15 @@ const BASE_ASSET_TYPE: u32 = 0x50c6_8ad4;
 const AUDIO_ASSET_TYPE: u32 = 0x4053_c714;
 pub(crate) const RENDER_ASSET_TYPE: u32 = 0xb22f_87c9;
 const RENDER_ASSET_SUBTYPES: &[&str] = &["W3DContainer", "W3DMesh", "W3DCollisionBox"];
+const ART_W3X_TYPES: &[&str] = &[
+    "W3DContainer",
+    "W3DMesh",
+    "W3DCollisionBox",
+    "W3DHierarchy",
+    "W3DAnimation",
+];
 
-fn sdk_art_ids(root: &Path) -> io::Result<HashSet<AssetId>> {
+fn sdk_art_ids(root: &Path, referenced_names: &HashSet<u32>) -> io::Result<HashSet<AssetId>> {
     let mut ids = HashSet::new();
     let mut directories = vec![root.join("Art")];
     while let Some(directory) = directories.pop() {
@@ -615,21 +622,26 @@ fn sdk_art_ids(root: &Path) -> io::Result<HashSet<AssetId>> {
             let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
                 continue;
             };
-            let types: &[&str] = match extension.to_ascii_lowercase().as_str() {
-                "w3x" => &[
-                    "W3DContainer",
-                    "W3DMesh",
-                    "W3DCollisionBox",
-                    "W3DHierarchy",
-                    "W3DAnimation",
-                ],
-                "dds" | "tga" => &["Texture", "OnDemandTexture"],
-                _ => continue,
-            };
             let Some(name) = path.file_stem().and_then(|value| value.to_str()) else {
                 continue;
             };
             let instance_id = fast_hash(name.to_ascii_lowercase().as_bytes());
+            if !referenced_names.contains(&instance_id) {
+                continue;
+            }
+            let types: &[&str] = match extension.to_ascii_lowercase().as_str() {
+                "w3x" => {
+                    if let Ok(xml) = fs::read_to_string(&path)
+                        && sdk_art_w3x_declarations(&xml, instance_id, &mut ids)
+                    {
+                        ART_W3X_TYPES
+                    } else {
+                        continue;
+                    }
+                }
+                "dds" | "tga" => &["Texture", "OnDemandTexture"],
+                _ => continue,
+            };
             ids.extend(types.iter().map(|kind| AssetId {
                 type_id: fast_hash(kind.as_bytes()),
                 instance_id,
@@ -637,6 +649,35 @@ fn sdk_art_ids(root: &Path) -> io::Result<HashSet<AssetId>> {
         }
     }
     Ok(ids)
+}
+
+// Empty SDK placeholders carry only a filename. Real W3X files identify each asset by type and ID.
+fn sdk_art_w3x_declarations(xml: &str, instance_id: u32, ids: &mut HashSet<AssetId>) -> bool {
+    if xml.trim_start_matches('\u{feff}').trim().is_empty() {
+        return true;
+    }
+    let Ok(document) = Document::parse(xml) else {
+        return false;
+    };
+    let root = document.root_element();
+    if root.tag_name().name() != "AssetDeclaration" {
+        return false;
+    }
+    let mut declarations = root.children().filter(Node::is_element).peekable();
+    let is_placeholder = declarations.peek().is_none();
+    for node in declarations {
+        let kind = node.tag_name().name();
+        if ART_W3X_TYPES.contains(&kind)
+            && let Some(id) = node.attribute("id")
+            && fast_hash(id.to_ascii_lowercase().as_bytes()) == instance_id
+        {
+            ids.insert(AssetId {
+                type_id: fast_hash(kind.as_bytes()),
+                instance_id,
+            });
+        }
+    }
+    is_placeholder
 }
 
 pub(crate) fn stock_render_reference(
@@ -1754,7 +1795,17 @@ impl Compiler<'_> {
         let worldbuilder_ids: HashSet<_> = worldbuilder_by_id.keys().copied().collect();
         let warning_art_ids =
             if self.reference_mode == ReferenceMode::SdkStatic && warnings_enabled() {
-                Some(sdk_art_ids(&self.root)?)
+                let referenced_names = self
+                    .assets
+                    .iter()
+                    .flat_map(|asset| &asset.references)
+                    .filter(|reference| {
+                        reference.local_id(&self.ids).is_none()
+                            && reference.external_id(&self.external_ids).is_none()
+                    })
+                    .map(|reference| reference.declared_id().instance_id)
+                    .collect();
+                Some(sdk_art_ids(&self.root, &referenced_names)?)
             } else {
                 None
             };
