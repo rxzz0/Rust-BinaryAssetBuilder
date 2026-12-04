@@ -2,6 +2,8 @@
 
 ## Open work
 
+- **Separate EA and Rust Mod Studios.** Restore the stock `EALAModStudio.exe` and stock `defaultscript.cs` in the writable SDK once the Rust replacement is verified. The writable SDK has a separate launcher backup and an EA-only script candidate. Verify both against the stock SDK before installation. Build a distinct native Windows Rust Mod Studio with a compiled build runner shared with the CLI. Port the current script's build order, cleanup, map selection, log rotation, archive packaging and Skudef creation to the runner. Keep UI preferences separate from build logic. Validate existing Rust output hashes, clean and incremental build behavior, startup time and memory use before switching the SDK over.
+
 - **Upheaval tester verification.** Step 6 supports all four AptUI payload types. Step 7 now follows EA's duplicate precedence for loose `.asset` inputs. Retest the complete Upheaval 2.0 build with the checkpoint 672 executable and Merge Assets enabled.
 
 - **Map build performance.** Normal builds reuse tracked Rust map streams when their inputs match. Forced builds run in parallel with a shared WorldBuilder manifest. Surge's 28 unchanged maps took 9.52 seconds and a controlled forced rebuild took 148.09 seconds. The latest Mod Studio forced rebuild took 71.74 seconds for 28 maps. Performance work is deferred. See `target/surge-rebuild-674/release-timing.txt`.
@@ -30,6 +32,8 @@
 - **SDK tool parity.** Native XInclude covers the verified XPath 1.0, `element()`, `xpath1()`, namespace and ordered fallback cases. Its portable text decoder handles UTF-8, UTF-16, UTF-32, ASCII, Latin-1 and Windows-1252. Windows builds also handle the verified Central European, Cyrillic, Turkish, Hebrew, Arabic, Baltic, Vietnamese, Japanese, Chinese and Korean labels. Some malformed multibyte sequences decode differently from .NET. The probes and decoding comparison are in `target/sdk-parity-651`. Rust matches the tested RA3 draw verifier checks. EA rejects invalid optional fields such as `ConditionsYes="NONE"` and a command reference containing a replacement character, both standalone and inherited. Rust currently warns and drops invalid optional values. Resident mode, the EA plugin and metrics interfaces, and W3XViewer have no Rust equivalent.
 
 ## Checkpoints
+
+- Checkpoint 689 — Recorded the Mod Studio split and preserved the current compiler parity baseline at checkpoints 687–688. The current C# script calls existing Rust CLI commands for most build stages and provides orchestration. The proposed replacement puts orchestration in compiled Rust and uses native Win32 controls for the separate desktop launcher. The live SDK launcher and script are pending restoration after the side-by-side verification.
 
 - Checkpoint 688 — Built Brighton twice with the unmodified EA executable and texture DLL, the same source and the same command line. Changing only .NET native image loading changed two DXT1 payloads in `map.bin`. The manifest, imports and relocations match. The debugger captured a stack pointer at the first compressor entry under the default runtime and a zero selector at the first dispatch with native images disabled. The initial caller write remains untraced. Keep the existing automatic mixed-mode map profile. The SDK sweep validated 91 linked streams and recorded 455 file hashes. Its two rejects were EP1 inputs containing `DepthLut`. See `target/dxt1-687/stock-build-compare.txt` and `target/dxt1-687/official-rust.log`.
 
