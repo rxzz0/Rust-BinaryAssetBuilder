@@ -1954,7 +1954,9 @@ impl Compiler<'_> {
         let order = if matches!(
             self.reference_mode,
             ReferenceMode::SdkStatic | ReferenceMode::Map
-        ) {
+        ) || (self.reference_mode == ReferenceMode::Implicit
+            && self.game_object_schema.is_some())
+        {
             stream_order::stable_order(
                 &self.assets,
                 &resolved_references,

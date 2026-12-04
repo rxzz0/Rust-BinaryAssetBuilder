@@ -2504,6 +2504,54 @@ fn sdk_global_preserves_output_layout_through_a_linked_mod() {
 }
 
 #[test]
+fn sdk_global_stable_sorts_assets_with_sdk_schema() {
+    let root = scratch_root();
+    let data = root.join("Mods/Example/Data/AdditionalMaps");
+    let schemas = root.join("Schemas/xsd");
+    let built = root.join("builtmods");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&schemas).unwrap();
+    fs::write(
+        schemas.join("CnC3Types.xsd"),
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>"#,
+    )
+    .unwrap();
+    fs::write(
+        data.join("MapMetaData_Ordering.xml"),
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <HealthBarSettings id="Bars" DefaultHealthBar="Short"/>
+            <HealthBarTemplate id="Short" Length="20"/>
+            <CameraSettings id="ProbeCamera"/>
+            <AudioFile id="Voice" File="Voice.wav" PCCompression="NONE"/>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    fs::write(
+        data.join("Voice.wav"),
+        include_bytes!("fixtures/audio-pcm/audio-file-probe.wav"),
+    )
+    .unwrap();
+
+    compile_sdk_global(&data, &root, &built).unwrap();
+
+    let bytes =
+        fs::read(built.join("mods/example/data/additionalmaps/mapmetadata_ordering.manifest"))
+            .unwrap();
+    let manifest = Manifest::parse(&bytes).unwrap();
+    let names: Vec<_> = manifest.assets.iter().map(|asset| asset.name).collect();
+    assert_eq!(
+        names,
+        [
+            b"AudioFile:Voice".as_slice(),
+            b"CameraSettings:ProbeCamera",
+            b"HealthBarTemplate:Short",
+            b"HealthBarSettings:Bars",
+        ]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sdk_global_compiles_multiplayer_colors_with_the_sdk_layout() {
     let root = scratch_root();
     let data = root.join("Mods/Example/Data/AdditionalMaps");
