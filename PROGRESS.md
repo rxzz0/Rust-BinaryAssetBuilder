@@ -35,6 +35,13 @@
 
 ## Checkpoints
 
+- Checkpoint 690 — Received a fresh GenEvo Step 6 EA and Rust manifest/fingerprint pair on 2026-12-04. The tester reported using the previous day's Rust executable. Its exact build hash is unconfirmed. Compare this pair in a later pass before carrying forward mismatch counts from the previous capture. Files remain in Downloads. Recorded SHA-256 values only.
+
+  - `GenEvo-Step6-Rust.fingerprints.tsv` — `4538FC41607963E0A88BE73D125C95B8F27B4DB9AA5905A533CC6B727B9EB7BA`
+  - `GenEvo-Step6-EA.fingerprints.tsv` — `BE30F8EE7A749089E0FE134704C5FA695588F235231739618FD2610D77654DE9`
+  - `GenEvo-Step6-Rust.manifest` — `7B4030B4AA4CB2FC344C6C088B8B708CA8EC967C49824A00BD242D6655D5EEC4`
+  - `GenEvo-Step6-EA.manifest` — `8912891742231CE7CC94FE8F64A454F82F442D3147B803C2A9B7079509F0DBFD`
+
 - Checkpoint 689 — Recorded the Mod Studio split and preserved the current compiler parity baseline at checkpoints 687–688. The current C# script calls existing Rust CLI commands for most build stages and provides orchestration. The proposed replacement puts orchestration in compiled Rust and uses native Win32 controls for the separate desktop launcher. The live SDK launcher and script are pending restoration after the side-by-side verification.
 
 - Checkpoint 688 — Built Brighton twice with the unmodified EA executable and texture DLL, the same source and the same command line. Changing only .NET native image loading changed two DXT1 payloads in `map.bin`. The manifest, imports and relocations match. The debugger captured a stack pointer at the first compressor entry under the default runtime and a zero selector at the first dispatch with native images disabled. The initial caller write remains untraced. Keep the existing automatic mixed-mode map profile. The SDK sweep validated 91 linked streams and recorded 455 file hashes. Its two rejects were EP1 inputs containing `DepthLut`. See `target/dxt1-687/stock-build-compare.txt` and `target/dxt1-687/official-rust.log`.
