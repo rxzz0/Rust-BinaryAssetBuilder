@@ -1791,6 +1791,55 @@ fn static_xpointer_child_selection_matches_ea() {
 }
 
 #[test]
+fn nested_xpointer_bases_are_relative_to_the_including_document() {
+    let root = scratch_root();
+    copy_bundled_sdk_schema(Path::new(env!("CARGO_MANIFEST_DIR")), &root);
+    let fragments = root.join("Fragments");
+    let world_builder = root.join("WorldBuilder");
+    fs::create_dir(&fragments).unwrap();
+    fs::create_dir(&world_builder).unwrap();
+    fs::write(
+        fragments.join("nested-states.xml"),
+        r#"<Fragment xmlns="uri:ea.com:eala:asset"><AnimationState ParseCondStateType="PARSE_DEFAULT" /></Fragment>"#,
+    )
+    .unwrap();
+    fs::write(
+        fragments.join("nested.xml"),
+        r#"<Fragment xmlns="uri:ea.com:eala:asset" xmlns:xi="http://www.w3.org/2001/XInclude">
+          <ScriptedModelDraw id="ModuleTag_Nested">
+            <xi:include href="nested-states.xml" xpointer="xmlns(n=uri:ea.com:eala:asset) xpointer(/n:Fragment/child::*)"/>
+          </ScriptedModelDraw>
+        </Fragment>"#,
+    )
+    .unwrap();
+    let entry = world_builder.join("IncludeHash.xml");
+    fs::write(
+        &entry,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset" xmlns:xi="http://www.w3.org/2001/XInclude">
+          <GameObject id="Base"><Body><ActiveBody id="ModuleTag_Body" MaxHealth="100"/></Body></GameObject>
+          <GameObject id="NestedRel" inheritFrom="Base">
+            <Draws>
+              <xi:include href="../Fragments/nested.xml" xpointer="xmlns(n=uri:ea.com:eala:asset) xpointer(/n:Fragment/child::*)"/>
+            </Draws>
+          </GameObject>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let output = compile_static(&entry, &root, &root).unwrap();
+    let manifest = Manifest::parse(&output.manifest).unwrap();
+    assert_eq!(
+        manifest
+            .assets
+            .iter()
+            .find(|asset| asset.name == b"GameObject:NestedRel")
+            .unwrap()
+            .instance_hash,
+        0xfcf2_06f0
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn static_xinclude_expands_only_the_selected_fallback_and_text() {
     let root = scratch_root();
     let input = root.join("probe.xml");
@@ -3006,6 +3055,29 @@ fn xml_hash_matches_ea_at_exact_block_boundaries() {
         let output = compile_static(&xml, &root, &root).unwrap();
         let manifest = Manifest::parse(&output.manifest).unwrap();
         assert_eq!(manifest.assets[0].instance_hash, expected, "{length} bytes");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn multiline_xml_comments_match_ea_instance_hashes() {
+    let root = scratch_root();
+    let xml = root.join("multiline-comment.xml");
+    for comment in [
+        "first\nsecond\nthird\nlast",
+        "first\r\nsecond\r\nthird\r\nlast",
+        "first\nsecond\rthird\r\nlast",
+    ] {
+        fs::write(
+            &xml,
+            format!(
+                r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset"><EvaEvent id="MultilineComment"><!--{comment}--></EvaEvent></AssetDeclaration>"#
+            ),
+        )
+        .unwrap();
+        let output = compile_static(&xml, &root, &root).unwrap();
+        let manifest = Manifest::parse(&output.manifest).unwrap();
+        assert_eq!(manifest.assets[0].instance_hash, 0x7072_4373);
     }
     fs::remove_dir_all(root).unwrap();
 }

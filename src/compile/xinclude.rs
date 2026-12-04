@@ -258,7 +258,7 @@ impl Compiler<'_> {
                 relative.replace('\\', "/")
             )
         } else {
-            let document_dir = chain[0].parent().expect("canonical document has a parent");
+            let document_dir = including.parent().expect("canonical document has a parent");
             relative_xml_path(document_dir, path)
         };
         let mut expanded = String::new();
@@ -452,7 +452,17 @@ fn write_fragment(
     let fragment = &input[range.clone()];
     let end = opening_tag_end(fragment);
     let insert = end - usize::from(fragment.as_bytes()[end - 1] == b'/');
-    expanded.push_str(&fragment[..insert]);
+    let existing_base = node.attribute_node((XML_NS, "base"));
+    if let (Some(base), Some(attribute)) = (base, existing_base) {
+        let value = attribute.range_value();
+        expanded.push_str(&input[range.start..value.start - 1]);
+        expanded.push('"');
+        escape_xml(&rebase_xml_path(base, attribute.value()), true, expanded);
+        expanded.push('"');
+        expanded.push_str(&input[value.end + 1..range.start + insert]);
+    } else {
+        expanded.push_str(&fragment[..insert]);
+    }
     if !node
         .namespaces()
         .any(|namespace| namespace.name().is_none())
@@ -467,10 +477,13 @@ fn write_fragment(
         let mut missing_namespaces = node
             .namespaces()
             .filter(|namespace| {
+                let prefix = namespace.name();
                 include
                     .parent_element()
-                    .and_then(|parent| parent.lookup_namespace_uri(namespace.name()))
+                    .and_then(|parent| parent.lookup_namespace_uri(prefix))
                     != Some(namespace.uri())
+                    && (base.is_none()
+                        || prefix.is_none_or(|prefix| uses_prefix(node, prefix, namespace.uri())))
             })
             .peekable();
         if missing_namespaces.peek().is_some() {
@@ -508,7 +521,7 @@ fn write_fragment(
         }
     }
     if let Some(base) = base
-        && node.attribute((XML_NS, "base")).is_none()
+        && existing_base.is_none()
     {
         expanded.push_str(" xml:base=\"");
         escape_xml(base, true, expanded);
@@ -541,6 +554,24 @@ fn write_fragment(
         }
     }
     expanded.push_str(&input[copied..range.end]);
+}
+
+fn uses_prefix(node: Node<'_, '_>, prefix: &str, uri: &str) -> bool {
+    // EA's XPointer reader retains explicit declarations on the selected node,
+    // but does not copy unused declarations from ancestors of that node.
+    let input = node.document().input_text();
+    let has_prefix = |name: &str| {
+        name.strip_prefix(prefix)
+            .is_some_and(|tail| tail.starts_with(':'))
+    };
+    node.descendants()
+        .filter(|child| child.is_element() && child.lookup_namespace_uri(Some(prefix)) == Some(uri))
+        .any(|child| {
+            has_prefix(&input[child.range().start + 1..])
+                || child
+                    .attributes()
+                    .any(|attribute| has_prefix(&input[attribute.range_qname()]))
+        })
 }
 
 pub(super) fn has_included_script_marker(script: Node<'_, '_>) -> bool {
@@ -620,6 +651,30 @@ fn relative_xml_path(directory: &Path, file: &Path) -> String {
     }
     result.extend(file);
     result.to_string_lossy().replace('\\', "/")
+}
+
+fn rebase_xml_path<'a>(base: &'a str, value: &'a str) -> Cow<'a, str> {
+    if value.contains(':') || value.starts_with('/') {
+        return Cow::Borrowed(value);
+    }
+    if value.is_empty() {
+        return Cow::Borrowed(base);
+    }
+    let (scheme, path) = base
+        .find(':')
+        .map_or(("", base), |end| base.split_at(end + 1));
+    let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
+    let mut parts = Vec::new();
+    for part in directory.split('/').chain(value.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|&last| last != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    Cow::Owned(format!("{scheme}{}", parts.join("/")))
 }
 
 #[cfg(test)]

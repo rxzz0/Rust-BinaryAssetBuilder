@@ -1,1 +1,1 @@
-<Videos xmlns="uri:ea.com:eala:asset"><Video id="One" Filename="first"/><!-- ignored --><Video id="Two" Filename="second"/></Videos>
+<Videos xmlns="uri:ea.com:eala:asset" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Video id="One" Filename="first"/><!-- ignored --><Video id="Two" Filename="second"/></Videos>

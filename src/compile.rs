@@ -2338,7 +2338,7 @@ fn write_xml(node: Node<'_, '_>, root: bool, xml: &mut String) {
             }
             roxmltree::NodeType::Comment => {
                 xml.push_str("<!--");
-                xml.push_str(child.text().unwrap());
+                write_xml_line_endings(child.text().unwrap(), xml);
                 xml.push_str("-->");
             }
             roxmltree::NodeType::PI
@@ -2382,16 +2382,25 @@ fn write_xml_cdata_text(mut source: &str, xml: &mut String) {
             .split_once("]]>")
             .expect("parsed CDATA has a closing delimiter");
         xml.push_str("<![CDATA[");
-        xml.push_str(
-            &content
-                .replace("\r\n", "\n")
-                .replace('\r', "\n")
-                .replace('\n', "\r\n"),
-        );
+        write_xml_line_endings(content, xml);
         xml.push_str("]]>");
         source = rest;
     }
     write_xml_text_fragment(source, xml);
+}
+
+fn write_xml_line_endings(text: &str, xml: &mut String) {
+    // The Windows XmlWriter normalizes the contents of comments and CDATA.
+    if text.contains(['\r', '\n']) {
+        xml.push_str(
+            &text
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .replace('\n', "\r\n"),
+        );
+    } else {
+        xml.push_str(text);
+    }
 }
 
 fn write_xml_text_fragment(source: &str, xml: &mut String) {
