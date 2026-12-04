@@ -362,12 +362,18 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
         } else {
             let mut fit = fit_colors(points, frequency, colors);
             if opaque && count > 2 {
-                // The centered search preserves the seed's direction. Reversing
-                // the endpoints changes which equally good RGB565 pair is first.
+                // Use the centered search's endpoints and refit the partition
+                // from its direction when an endpoint leaves the RGB gamut.
                 let [a, b] = fit_centered_colors(points, frequency, colors);
-                let [first, second] = fit.endpoints;
-                if dot(subtract(second, first), subtract(b, a)) < 0.0 {
-                    fit.endpoints.swap(0, 1);
+                if [a, b].iter().any(|point| {
+                    point
+                        .iter()
+                        .zip(WEIGHTS)
+                        .any(|(&value, high)| value < 0.0 || value > high)
+                }) {
+                    fit = refine(points, frequency, colors, subtract(b, a), true);
+                } else {
+                    fit.endpoints = [a, b];
                 }
             }
             let mut encoded = quantize_fit(
@@ -413,14 +419,28 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
         }
         return best;
     }
+    let mut samples = [[0.0; 3]; 16];
+    if opaque {
+        for (sample, rgb) in samples.iter_mut().zip(rgb) {
+            *sample = rgb.map(|channel| channel * 255.0);
+        }
+    }
+    let score = |candidate| {
+        if opaque {
+            // EA compares the decoded palette against each pixel in input order.
+            score_packed_palette(candidate, &samples[..rgb.len()], &[1.0; 16]).0
+        } else {
+            color_error(candidate, points, frequency)
+        }
+    };
     let mut best = slow(4);
     let mut search_won = true;
-    let mut error = color_error(best, points, frequency);
+    let mut error = score(best);
     for candidate in [slow(3), fast(rgb, 3, projection), fast(rgb, 4, projection)] {
         if explicit_alpha && candidate.colors == 3 {
             continue;
         }
-        let distance = color_error(candidate, points, frequency);
+        let distance = score(candidate);
         if distance < error {
             error = distance;
             best = candidate;
@@ -872,6 +892,71 @@ fn four_color_fit_keeps_the_later_partition_when_scores_tie() {
         endpoints,
         [[-513.0 / 142.0, 0.0, 0.0], [855.0 / 142.0, 0.0, 0.0]]
     );
+}
+
+#[test]
+fn opaque_dxt1_refits_from_the_centered_direction_at_the_gamut_boundary() {
+    let pixels = [
+        [36, 0, 0, 255],
+        [17, 0, 31, 255],
+        [14, 16, 38, 255],
+        [36, 0, 22, 255],
+        [40, 0, 30, 255],
+        [36, 0, 22, 255],
+        [17, 11, 0, 255],
+        [14, 16, 38, 255],
+        [40, 0, 30, 255],
+        [30, 6, 10, 255],
+        [0, 12, 33, 255],
+        [27, 5, 22, 255],
+        [4, 12, 13, 255],
+        [13, 13, 11, 255],
+        [32, 12, 0, 255],
+        [36, 0, 22, 255],
+    ];
+    let mut encoded = Vec::new();
+
+    append_levels(&mut encoded, &pixels, 4, 4, 1, Mode::Dxt1).unwrap();
+
+    assert_eq!(encoded, [0x81, 0x20, 0x05, 0x08, 0xcd, 0x3f, 0xcf, 0xfa]);
+}
+
+#[test]
+fn opaque_dxt1_uses_the_centered_fit_endpoints() {
+    let pixels = [
+        [165, 106, 210, 255],
+        [162, 115, 209, 255],
+        [162, 107, 168, 255],
+        [187, 128, 183, 255],
+        [162, 115, 209, 255],
+        [187, 128, 183, 255],
+        [162, 122, 195, 255],
+        [165, 106, 210, 255],
+        [162, 122, 195, 255],
+        [162, 107, 168, 255],
+        [162, 107, 168, 255],
+        [165, 106, 210, 255],
+        [162, 122, 195, 255],
+        [162, 115, 209, 255],
+        [162, 122, 195, 255],
+        [162, 122, 195, 255],
+    ];
+    let mut encoded = Vec::new();
+
+    append_levels(&mut encoded, &pixels, 4, 4, 1, Mode::Dxt1ThreeColor).unwrap();
+
+    assert_eq!(encoded, [0xf6, 0xab, 0x73, 0xcb, 0x25, 0x61, 0x6a, 0xa6]);
+}
+
+#[test]
+fn opaque_dxt1_ranks_decoded_palettes_in_pixel_order() {
+    let colors = [[145, 125, 136, 255], [145, 127, 134, 255]];
+    let pixels = [0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1].map(|i| colors[i]);
+    let mut encoded = Vec::new();
+
+    append_levels(&mut encoded, &pixels, 4, 4, 1, Mode::Dxt1).unwrap();
+
+    assert_eq!(encoded, [0xd1, 0x8b, 0x12, 0x84, 0xfe, 0xae, 0xfa, 0xeb]);
 }
 
 fn quantize_fit(
