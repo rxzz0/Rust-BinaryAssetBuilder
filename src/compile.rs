@@ -602,6 +602,12 @@ const ART_W3X_TYPES: &[&str] = &[
     "W3DHierarchy",
     "W3DAnimation",
 ];
+const ART_W3X_PLACEHOLDER_TYPES: &[&str] = &[
+    "W3DContainer",
+    "W3DCollisionBox",
+    "W3DHierarchy",
+    "W3DAnimation",
+];
 
 fn sdk_art_ids<'a>(
     root: &Path,
@@ -654,7 +660,8 @@ fn sdk_art_ids<'a>(
                         && sdk_art_w3x_declarations(&xml, &name, &referenced_names, &mut ids)
                         && directly_referenced
                     {
-                        ART_W3X_TYPES
+                        // A filename alone cannot establish that a specific mesh exists.
+                        ART_W3X_PLACEHOLDER_TYPES
                     } else {
                         continue;
                     }

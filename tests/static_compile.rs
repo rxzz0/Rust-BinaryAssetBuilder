@@ -166,6 +166,7 @@ fn sdk_static_finds_qualified_meshes_inside_art_models() {
         </AssetDeclaration>"#,
     )
     .unwrap();
+    fs::write(art.join("Model.Part.Missing.w3x"), "<AssetDeclaration/>").unwrap();
     fs::write(
         &input,
         r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
