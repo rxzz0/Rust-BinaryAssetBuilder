@@ -229,7 +229,7 @@ fn append_image(
                 && count == 16
                 && rgb[1..].iter().any(|&color| color != rgb[0])
             {
-                fit_four_color_block(&rgb)
+                fit_four_color_block(&rgb, true)
             } else {
                 encode(&rgb[..count], mode).pack(block_width, block_height)
             };
@@ -447,9 +447,9 @@ fn encode(rgb: &[Color], mode: Mode) -> Candidate {
             search_won = false;
         }
     }
-    if explicit_alpha && search_won && count > 1 {
-        // The fit evaluates rounded palette entries. EA assigns the final selectors
-        // against the packed palette, also on partial blocks in the smaller mips.
+    if explicit_alpha && search_won {
+        // EA assigns final selectors against the packed palette, including solid colors
+        // and partial blocks in the smaller mips.
         best.assign_packed_selectors(rgb);
     }
     best
@@ -959,6 +959,44 @@ fn opaque_dxt1_ranks_decoded_palettes_in_pixel_order() {
     assert_eq!(encoded, [0xd1, 0x8b, 0x12, 0x84, 0xfe, 0xae, 0xfa, 0xeb]);
 }
 
+#[test]
+fn explicit_alpha_uses_packed_palette_ties_on_solid_colors() {
+    let pixels = [[82, 55, 17, 255]; 16];
+
+    for mode in [Mode::Dxt3, Mode::Dxt5] {
+        let mut encoded = Vec::new();
+        append_levels(&mut encoded, &pixels, 4, 4, 1, mode).unwrap();
+
+        assert_eq!(&encoded[8..], &[0xca, 0x11, 0xaa, 0x11, 0, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn explicit_alpha_quantizes_two_colors_in_encounter_order() {
+    let high = [252, 251, 250, 255];
+    let low = [252, 250, 250, 255];
+    let mut pixels = [low; 16];
+    pixels[..7].fill(high);
+
+    for mode in [Mode::Dxt3, Mode::Dxt5] {
+        let mut encoded = Vec::new();
+        append_levels(&mut encoded, &pixels, 4, 4, 1, mode).unwrap();
+        assert_eq!(
+            &encoded[8..],
+            &[0xfe, 0xff, 0xbf, 0xf7, 0xaa, 0xea, 0xff, 0xff]
+        );
+
+        encoded.clear();
+        let mut reversed = pixels;
+        reversed.reverse();
+        append_levels(&mut encoded, &reversed, 4, 4, 1, mode).unwrap();
+        assert_eq!(
+            &encoded[8..],
+            &[0xff, 0xff, 0xbe, 0xf7, 0xff, 0xff, 0xff, 0xff]
+        );
+    }
+}
+
 fn quantize_fit(
     fit: Fit,
     points: &[Color],
@@ -1021,7 +1059,7 @@ pub(in crate::compile) fn quantize_terrain_pair(
 }
 
 pub(in crate::compile) fn fit_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
-    fit_four_color_block(&bgr.map(|[b, g, r]| [r, g, b]))
+    fit_four_color_block(&bgr.map(|[b, g, r]| [r, g, b]), false)
 }
 
 pub(in crate::compile) fn range_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
@@ -1033,7 +1071,7 @@ pub(in crate::compile) fn range_terrain_rgb(bgr: &[[f64; 3]; 16]) -> [u8; 8] {
     .pack(4, 4)
 }
 
-fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
+fn fit_four_color_block(rgb: &[Color; 16], texture_order: bool) -> [u8; 8] {
     let mut points = [[0.0; 3]; 16];
     let samples = rgb.map(|pixel| pixel.map(|channel| channel * 255.0));
     let mut counts = [0.0; 16];
@@ -1050,8 +1088,14 @@ fn fit_four_color_block(rgb: &[Color; 16]) -> [u8; 8] {
     let points = &points[..len];
     let counts = &counts[..len];
     let range = fast(rgb, 4, RangeProjection::Normalized);
-    let mut endpoints = if len == 2 {
-        fit_colors(points, counts, 4).endpoints
+    let mut endpoints = if let &[a, b] = points {
+        // The texture compressor quantizes two colors in first occurrence order.
+        // Terrain's fallback fit orders the pair by color.
+        if texture_order || a <= b {
+            [a, b]
+        } else {
+            [b, a]
+        }
     } else {
         fit_centered_colors(points, counts, 4)
     };
