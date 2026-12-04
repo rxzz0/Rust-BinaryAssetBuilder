@@ -11,23 +11,33 @@ enum NameDeduplication {
 impl Manifest<'_> {
     /// Encodes the manifest, preserving asset and referenced stream order.
     pub fn encode(&self) -> Result<Vec<u8>, ManifestError> {
-        self.encode_tables(NameDeduplication::Exact, &[])
+        self.encode_tables(NameDeduplication::Exact, NameDeduplication::Exact, &[])
+    }
+
+    pub(crate) fn encode_merged_assets(&self) -> Result<Vec<u8>, ManifestError> {
+        // EA AssetMerger writes each asset name and shares identical source paths.
+        self.encode_tables(NameDeduplication::None, NameDeduplication::Exact, &[])
     }
 
     pub(crate) fn encode_resolver_assets(&self) -> Result<Vec<u8>, ManifestError> {
-        self.encode_tables(NameDeduplication::None, &[])
+        self.encode_tables(NameDeduplication::None, NameDeduplication::None, &[])
     }
 
     pub(crate) fn encode_with_weak_references(
         &self,
         weak_references: &[Vec<AssetId>],
     ) -> Result<Vec<u8>, ManifestError> {
-        self.encode_tables(NameDeduplication::EaHash, weak_references)
+        self.encode_tables(
+            NameDeduplication::EaHash,
+            NameDeduplication::EaHash,
+            weak_references,
+        )
     }
 
     fn encode_tables(
         &self,
-        deduplicate: NameDeduplication,
+        asset_name_deduplication: NameDeduplication,
+        source_name_deduplication: NameDeduplication,
         weak_references: &[Vec<AssetId>],
     ) -> Result<Vec<u8>, ManifestError> {
         entry_size(self.version)?;
@@ -47,9 +57,13 @@ impl Manifest<'_> {
                 }
             }
 
-            let name_offset = asset_names.add(asset.name, "asset name", deduplicate)?;
-            let source_offset =
-                source_names.add(asset.source_file_name, "source file name", deduplicate)?;
+            let name_offset =
+                asset_names.add(asset.name, "asset name", asset_name_deduplication)?;
+            let source_offset = source_names.add(
+                asset.source_file_name,
+                "source file name",
+                source_name_deduplication,
+            )?;
             for value in [
                 asset.id.type_id,
                 asset.id.instance_id,

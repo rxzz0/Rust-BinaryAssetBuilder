@@ -172,7 +172,9 @@ pub fn merge_assets(input: &Path, assets_directory: &Path) -> io::Result<usize> 
                     (name.file_name().unwrap().to_owned(), Contents::Bytes(bytes))
                 })
                 .collect();
-            let manifest = manifest.encode().map_err(|error| invalid(input, error))?;
+            let manifest = manifest
+                .encode_merged_assets()
+                .map_err(|error| invalid(input, error))?;
             published.push((
                 input.file_name().unwrap().to_owned(),
                 Contents::Bytes(manifest),
@@ -392,6 +394,32 @@ mod tests {
         check_linked_files(&input, &merged).unwrap();
         assert_eq!(merge_assets(&input, &directory).unwrap(), 2);
         assert_eq!(fs::read(&input).unwrap(), raw);
+    }
+
+    #[test]
+    fn writes_separate_name_offsets_for_aliased_base_assets() {
+        let stream = TestStream::new();
+        let input = stream.0.join("mod.manifest");
+        let bytes = fs::read(&input).unwrap();
+        let mut base = Manifest::parse(&bytes).unwrap();
+        base.assets[1].name = base.assets[0].name;
+        fs::write(&input, base.encode().unwrap()).unwrap();
+        stream.archive("Add", b"new!");
+
+        assert_eq!(merge_assets(&input, &stream.0.join("archives")).unwrap(), 1);
+        let bytes = fs::read(&input).unwrap();
+        let merged = Manifest::parse(&bytes).unwrap();
+        let [_, first, second] = merged.assets.as_slice() else {
+            panic!("expected one archive and two base assets");
+        };
+        assert_ne!(first.id, second.id);
+        assert_eq!(first.name, second.name);
+        assert_ne!(first.name.as_ptr(), second.name.as_ptr());
+        assert_eq!(
+            first.source_file_name.as_ptr(),
+            second.source_file_name.as_ptr()
+        );
+        check_linked_files(&input, &merged).unwrap();
     }
 
     #[test]
