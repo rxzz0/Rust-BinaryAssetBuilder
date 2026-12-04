@@ -37,6 +37,8 @@
 
 ## Checkpoints
 
+- Checkpoint 707 — Traced the opaque DXT1 selector in stock EA's TextureCompiler DLL. The block routine can set the stack slot at `[esp+0x884]` to zero on the rejected-alpha path or one for specific formats or forced fitting. Fully opaque DXT1 can skip both stores. The routine passes the containing record at RVA `0x5D081` to the fitter, which reads the selector at `0x83DA5` and chooses a palette path. A fresh stock debugger run carried the same caller stack pointer from compressor entry to the first block dispatch. Earlier traces show later fit copies carrying the same value forward. The originating pre-entry write is still unidentified. No compiler or SDK change. See `target/dxt1-682/ea-texture-dispatch.asm` and `target/dxt1-707/default.log`.
+
 - Checkpoint 706 — Rebuilt the 30-texture DXT1 probe from scratch. Changing only .NET native image loading changed all 24 opaque DXT1 payloads from the same stock EA executable and DLL. All six controls matched. In an isolated EA test copy with its selector initialized to mixed mode, both runtime settings matched one another and the installed Rust executable across all four stream files. A shared texture-based selection rule cannot reproduce both stock outputs. The historical GenEvo comparison still has eight differences. No compiler or SDK change. See `target/dxt1-706`.
 
 - Checkpoint 705 — Verified the tester's final GenEvo `mod.bin` comparison. All eight differing entries match the historical Step 6 differences by asset ID and by both payload hashes. Each has the same offset and length in EA and Rust. The report lists no other BIN differences. Report SHA-256 `5208D74BC2420E66B88B0093AE772C4C2D6C62AD153FE5F91CEBAC2F25CA375B`. No tester files committed and no compiler change.
