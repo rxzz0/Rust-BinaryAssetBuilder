@@ -151,6 +151,54 @@ fn sdk_static_animation_in_art_does_not_hide_a_missing_model() {
 }
 
 #[test]
+fn sdk_static_finds_qualified_meshes_inside_art_models() {
+    let root = scratch_root();
+    let input = root.join("Mods/Test/Data/Mod.xml");
+    let art = root.join("Art/EX");
+    let built = root.join("builtmods");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    fs::create_dir_all(&art).unwrap();
+    fs::write(
+        art.join("Model.Part.w3x"),
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <W3DMesh id="MODEL.PART.GEOMETRY"/>
+            <W3DCollisionBox id="MODEL.PART.BOUNDS"/>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    fs::write(
+        &input,
+        r#"<AssetDeclaration xmlns="uri:ea.com:eala:asset">
+            <W3DContainer id="Probe">
+                <SubObject BoneIndex="1"><RenderObject><Mesh>Model.Part.Geometry</Mesh></RenderObject></SubObject>
+                <SubObject BoneIndex="1"><RenderObject><Mesh>Model.Part.Missing</Mesh></RenderObject></SubObject>
+                <SubObject BoneIndex="1"><RenderObject><CollisionBox>Model.Part.Bounds</CollisionBox></RenderObject></SubObject>
+            </W3DContainer>
+        </AssetDeclaration>"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_binary-asset-builder"))
+        .arg("compile-static-sdk")
+        .arg(&input)
+        .arg("--sdk-root")
+        .arg(&root)
+        .arg("--output")
+        .arg(&built)
+        .env_remove("BAB_NO_WARNINGS")
+        .output()
+        .unwrap();
+    let warnings = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{warnings}");
+    assert!(!warnings.contains("Model.Part.Geometry"), "{warnings}");
+    assert!(!warnings.contains("Model.Part.Bounds"), "{warnings}");
+    assert!(
+        warnings.contains("W3DMesh:Model.Part.Missing"),
+        "{warnings}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn apt_ui_preserves_dds_with_optional_resize_setting() {
     use binary_asset_builder::compile::compile_apt_ui;
 

@@ -603,7 +603,27 @@ const ART_W3X_TYPES: &[&str] = &[
     "W3DAnimation",
 ];
 
-fn sdk_art_ids(root: &Path, referenced_names: &HashSet<u32>) -> io::Result<HashSet<AssetId>> {
+fn sdk_art_ids<'a>(
+    root: &Path,
+    references: impl Iterator<Item = &'a AssetReference>,
+) -> io::Result<HashSet<AssetId>> {
+    let mut referenced_names = HashSet::new();
+    let mut w3x_basenames = HashSet::new();
+    for reference in references {
+        referenced_names.insert(reference.id.instance_id);
+        if let Some((kind, name)) = reference
+            .name
+            .as_deref()
+            .and_then(|name| name.split_once(':'))
+            && (kind == "BaseRenderAssetType" || ART_W3X_TYPES.contains(&kind))
+        {
+            let name = name.to_ascii_lowercase();
+            w3x_basenames.extend(
+                name.match_indices('.')
+                    .map(|(index, _)| fast_hash(&name.as_bytes()[..index])),
+            );
+        }
+    }
     let mut ids = HashSet::new();
     let mut directories = vec![root.join("Art")];
     while let Some(directory) = directories.pop() {
@@ -625,21 +645,21 @@ fn sdk_art_ids(root: &Path, referenced_names: &HashSet<u32>) -> io::Result<HashS
             let Some(name) = path.file_stem().and_then(|value| value.to_str()) else {
                 continue;
             };
-            let instance_id = fast_hash(name.to_ascii_lowercase().as_bytes());
-            if !referenced_names.contains(&instance_id) {
-                continue;
-            }
+            let name = name.to_ascii_lowercase();
+            let instance_id = fast_hash(name.as_bytes());
+            let directly_referenced = referenced_names.contains(&instance_id);
             let types: &[&str] = match extension.to_ascii_lowercase().as_str() {
-                "w3x" => {
+                "w3x" if directly_referenced || w3x_basenames.contains(&instance_id) => {
                     if let Ok(xml) = fs::read_to_string(&path)
-                        && sdk_art_w3x_declarations(&xml, instance_id, &mut ids)
+                        && sdk_art_w3x_declarations(&xml, &name, &referenced_names, &mut ids)
+                        && directly_referenced
                     {
                         ART_W3X_TYPES
                     } else {
                         continue;
                     }
                 }
-                "dds" | "tga" => &["Texture", "OnDemandTexture"],
+                "dds" | "tga" if directly_referenced => &["Texture", "OnDemandTexture"],
                 _ => continue,
             };
             ids.extend(types.iter().map(|kind| AssetId {
@@ -652,7 +672,12 @@ fn sdk_art_ids(root: &Path, referenced_names: &HashSet<u32>) -> io::Result<HashS
 }
 
 // Empty SDK placeholders carry only a filename. Real W3X files identify each asset by type and ID.
-fn sdk_art_w3x_declarations(xml: &str, instance_id: u32, ids: &mut HashSet<AssetId>) -> bool {
+fn sdk_art_w3x_declarations(
+    xml: &str,
+    stem: &str,
+    referenced_names: &HashSet<u32>,
+    ids: &mut HashSet<AssetId>,
+) -> bool {
     if xml.trim_start_matches('\u{feff}').trim().is_empty() {
         return true;
     }
@@ -669,12 +694,20 @@ fn sdk_art_w3x_declarations(xml: &str, instance_id: u32, ids: &mut HashSet<Asset
         let kind = node.tag_name().name();
         if ART_W3X_TYPES.contains(&kind)
             && let Some(id) = node.attribute("id")
-            && fast_hash(id.to_ascii_lowercase().as_bytes()) == instance_id
         {
-            ids.insert(AssetId {
-                type_id: fast_hash(kind.as_bytes()),
-                instance_id,
-            });
+            let id = id.to_ascii_lowercase();
+            let instance_id = fast_hash(id.as_bytes());
+            if referenced_names.contains(&instance_id)
+                && (id == stem
+                    || id
+                        .strip_prefix(stem)
+                        .is_some_and(|tail| tail.starts_with('.')))
+            {
+                ids.insert(AssetId {
+                    type_id: fast_hash(kind.as_bytes()),
+                    instance_id,
+                });
+            }
         }
     }
     is_placeholder
@@ -1795,17 +1828,15 @@ impl Compiler<'_> {
         let worldbuilder_ids: HashSet<_> = worldbuilder_by_id.keys().copied().collect();
         let warning_art_ids =
             if self.reference_mode == ReferenceMode::SdkStatic && warnings_enabled() {
-                let referenced_names = self
+                let unresolved_references = self
                     .assets
                     .iter()
                     .flat_map(|asset| &asset.references)
                     .filter(|reference| {
                         reference.local_id(&self.ids).is_none()
                             && reference.external_id(&self.external_ids).is_none()
-                    })
-                    .map(|reference| reference.declared_id().instance_id)
-                    .collect();
-                Some(sdk_art_ids(&self.root, &referenced_names)?)
+                    });
+                Some(sdk_art_ids(&self.root, unresolved_references)?)
             } else {
                 None
             };
