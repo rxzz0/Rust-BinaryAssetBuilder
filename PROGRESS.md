@@ -2,6 +2,8 @@
 
 ## Open work
 
+- **Rust Mod Studio delivery.** Ship one `RustModStudio.exe` containing the desktop UI, build runner and Rust compiler. Double-clicking opens the UI. Command-line arguments run builds directly, and the UI can start the same executable as a worker. EA's stock `EALAModStudio.exe` and `defaultscript.cs` remain a separate installation path.
+
 - **Separate EA and Rust Mod Studios.** Restore the stock `EALAModStudio.exe` and stock `defaultscript.cs` in the writable SDK once the Rust replacement is verified. The writable SDK has a separate launcher backup and an EA-only script candidate. Verify both against the stock SDK before installation. Build a distinct native Windows Rust Mod Studio with a compiled build runner shared with the CLI. Port the current script's build order, cleanup, map selection, log rotation, archive packaging and Skudef creation to the runner. Keep UI preferences separate from build logic. Validate existing Rust output hashes, clean and incremental build behavior, startup time and memory use before switching the SDK over.
 
 - **Upheaval tester verification.** Step 6 supports all four AptUI payload types. Step 7 now follows EA's duplicate precedence for loose `.asset` inputs. Retest the complete Upheaval 2.0 build with the checkpoint 672 executable and Merge Assets enabled.
